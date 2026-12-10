@@ -85,6 +85,14 @@ pre.log{margin:0;max-height:260px;overflow:auto;background:var(--code);border-ra
 .tsplit{flex-basis:100%;margin-top:12px;padding:10px 12px;border:1px dashed var(--line);border-radius:10px}
 .tsplitRow{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
 .tsplitRow button{padding:6px 12px;font-size:.88rem}
+.ev .evGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-top:10px}
+.ev .evGrid .f{display:flex;flex-direction:column;gap:4px;font-size:.88rem;min-width:0}
+.ev .evGrid input,.ev .evGrid select{width:100%;box-sizing:border-box;height:40px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg);font:inherit}
+.ev .evUsers{grid-column:1/-1}
+.evList{display:flex;flex-direction:column;gap:6px;margin-top:10px}
+.evItem{display:flex;justify-content:space-between;align-items:center;gap:8px;border:1px solid var(--line);border-radius:8px;padding:7px 10px;font-size:.88rem}
+.evItem b{font-weight:600}
+.evItem button{padding:3px 10px;font-size:.8rem}
 .hint{color:var(--muted);font-size:.86rem;margin:6px 0 0}
 </style>
 
@@ -144,6 +152,20 @@ pre.log{margin:0;max-height:260px;overflow:auto;background:var(--code);border-ra
       <p class="hint">"=" 오른쪽 값만 고치세요. 줄 맨 앞에 #이 있으면 설명이에요. 고친 내용은 이 브라우저에 저장돼요.</p>
       <textarea id="cfg" spellcheck="false" aria-label="지점 설정"></textarea>
       <div class="row" style="margin-top:8px"><button class="ghost" id="cfgReset" type="button">처음 설정으로 되돌리기</button><span class="sub" id="cfgState"></span></div>
+      <details class="cat ev" id="evBox">
+        <summary>🎈 하루짜리 행사 넣기 <span class="sub">(밤따기·클라이밍·할로윈처럼 그날만 하는 활동)</span></summary>
+        <p class="hint">시간표 엑셀에는 넣지 마세요. 여기 칸만 채우고 [행사 넣기]를 누르면 위 설정칸에 알맞은 줄이 들어가요. 그날 그 시간대가 이 행사 한 칸으로 바뀌어요.</p>
+        <div class="evGrid">
+          <label class="f">행사 이름<input type="text" id="evName" placeholder="예: 시흥 계수밤농장 알밤줍기 체험"></label>
+          <label class="f">날짜<input type="date" id="evDate"></label>
+          <label class="f">시작<select id="evStart"></select></label>
+          <label class="f">끝<select id="evEnd"></select></label>
+          <label class="f">구분<select id="evKind"><option value="out">외부활동</option><option value="in">내부활동 (센터 안)</option></select></label>
+          <label class="f evUsers"><span>참여 이용자 <span class="sub" style="display:inline">(비우면 그날 온 사람 전원 · 주간만)</span></span><input type="text" id="evUsers" placeholder="예: 강충구, 고한석"></label>
+        </div>
+        <div class="row" style="margin-top:10px"><button class="primary" id="evAdd" type="button">행사 넣기</button><span class="sub" id="evMsg"></span></div>
+        <div id="evList" class="evList"></div>
+      </details>
       <details class="cat" id="catBox">
         <summary>📖 설정할 수 있는 항목 전체 보기</summary>
         <p class="hint">필요한 항목의 [넣기]를 누르면 위 설정칸 맨 아래에 그 줄이 들어가요. "=" 오른쪽 값만 원하는 대로 고치면 돼요. 이미 설정칸에 있는 항목은 [찾아가기]로 바로 그 줄로 가요.</p>
@@ -336,7 +358,7 @@ function selectService(id){
   var saved=store('cfg-'+state.branch+'-'+id);
   $('cfg').value=saved!==null&&saved!==undefined?saved:preset();
   $('cfgState').textContent=(saved!==null&&saved!==undefined)?'고친 설정이 저장돼 있어요':'';
-  drawFiles(); refresh(); drawCatalog();
+  drawFiles(); refresh(); drawCatalog(); drawEvents();
 }
 
 function catEng(){var b=branchObj&&branchObj();var sv=b?b.services.filter(function(x){return x.id===state.service})[0]:null;return ((state.service==='day'||state.service==='severe')&&!(sv&&sv.base))?'day':'base'}
@@ -370,11 +392,54 @@ function catUse(name,def){
   ta.scrollIntoView({block:'center',behavior:'smooth'}); drawCatalog();
 }
 $('catSearch').addEventListener('input',drawCatalog);
+
+(function(){
+  function opt(sel,v){for(var h=7;h<=21;h+=0.5){var o=document.createElement('option');o.value=String(h);o.textContent=(Math.floor(h))+'시'+(h%1?' 30분':'');if(h===v)o.selected=true;sel.appendChild(o)}}
+  opt($('evStart'),9); opt($('evEnd'),15);
+})();
+function evRe(){return /^[ \t]*월간_활동[ \t]*=[ \t]*\[(.*)\][ \t]*$/m}
+function evItems(){
+  var m=evRe().exec($('cfg').value||''); if(!m)return [];
+  var out=[],re=/\{[^{}]*\}/g,x; while((x=re.exec(m[1]))){out.push(x[0])} return out;
+}
+function evWrite(items){
+  var ta=$('cfg'),v=ta.value||'',line='월간_활동 = ['+items.join(', ')+']';
+  if(evRe().test(v)) v=v.replace(evRe(),items.length?line:'월간_활동 = []');
+  else { if(v&&!/\n$/.test(v))v+='\n'; v+='\n# ▼ 하루짜리 행사 (아래 [행사 넣기]로 만든 줄이에요)\n'+line+'\n'; }
+  ta.value=v; store('cfg-'+state.branch+'-'+state.service,v); $('cfgState').textContent='고친 설정이 저장됐어요';
+  drawEvents(); if(typeof drawCatalog==='function')drawCatalog();
+}
+function drawEvents(){
+  var box=$('evList'); if(!box)return; box.textContent='';
+  var day=(typeof catEng==='function')&&catEng()==='day'; $('evBox').querySelector('.evUsers').hidden=!day;
+  evItems().forEach(function(it,i){
+    var nm=(/'이름'\s*:\s*'([^']*)'/.exec(it)||[])[1]||'(이름 없음)', dt=(/'날짜'\s*:\s*'([^']*)'/.exec(it)||[])[1], yo=(/'요일'\s*:\s*'([^']*)'/.exec(it)||[])[1];
+    var a=(/'시작'\s*:\s*([\d.]+)/.exec(it)||[])[1], b=(/'끝'\s*:\s*([\d.]+)/.exec(it)||[])[1], inn=/'외부'\s*:\s*False/.test(it);
+    var d=el('div','evItem',''); var t=el('span','',''); t.appendChild(el('b','',nm)); t.appendChild(document.createTextNode('  '+(dt?dt:(yo?yo+'요일':''))+' '+(a||'')+'시~'+(b||'')+'시 · '+(inn?'내부':'외부')));
+    var x=el('button','ghost','빼기'); x.type='button'; x.addEventListener('click',function(){var L=evItems();L.splice(i,1);evWrite(L)});
+    d.appendChild(t); d.appendChild(x); box.appendChild(d);
+  });
+}
+$('evAdd').addEventListener('click',function(){
+  var nm=($('evName').value||'').trim().replace(/'/g,'’'), dv=$('evDate').value, a=parseFloat($('evStart').value), b=parseFloat($('evEnd').value);
+  var msg=$('evMsg');
+  if(!nm){msg.textContent='행사 이름을 적어 주세요';return}
+  if(!dv){msg.textContent='날짜를 골라 주세요';return}
+  if(!(b>a)){msg.textContent='끝 시각이 시작보다 늦어야 해요';return}
+  var p=dv.split('-'), md=parseInt(p[1],10)+'/'+parseInt(p[2],10);
+  var it="{'이름': '"+nm+"', '날짜': '"+md+"', '시작': "+a+", '끝': "+b;
+  if($('evKind').value==='in') it+=", '외부': False";
+  var us=($('evUsers').value||'').split(/[,，、\s]+/).map(function(x){return x.trim().replace(/'/g,'')}).filter(Boolean);
+  if(us.length && catEng()==='day') it+=", '이용자': ["+us.map(function(x){return "'"+x+"'"}).join(', ')+"]";
+  it+='}';
+  var L=evItems(); L.push(it); evWrite(L);
+  msg.textContent='넣었어요: '+nm+' ('+md+')'; $('evName').value=''; $('evUsers').value='';
+});
 $('cfg').addEventListener('input',function(){
-  store('cfg-'+state.branch+'-'+state.service,$('cfg').value); $('cfgState').textContent='고친 설정이 저장됐어요'; drawCatalog();
+  store('cfg-'+state.branch+'-'+state.service,$('cfg').value); $('cfgState').textContent='고친 설정이 저장됐어요'; drawCatalog(); drawEvents();
 });
 $('cfgReset').addEventListener('click',function(){
-  store('cfg-'+state.branch+'-'+state.service,null); $('cfg').value=preset(); $('cfgState').textContent='처음 설정으로 되돌렸어요'; drawCatalog();
+  store('cfg-'+state.branch+'-'+state.service,null); $('cfg').value=preset(); $('cfgState').textContent='처음 설정으로 되돌렸어요'; drawCatalog(); drawEvents();
 });
 
 /* 파일: 종류는 올린 뒤 엔진이 쓰는 방식과 같게 내용을 보고 짐작 */
