@@ -1676,7 +1676,7 @@ def main():
                             새_.append(dict(z, dur=가_ - za))
                         if zb > 나_ + 1e-9:
                             새_.append(dict(z, start=나_, dur=zb - 나_))
-                    새_.append(dict(start=가_, dur=나_ - 가_, text=항_['이름'], ext=bool(항_.get('외부', True)) and not 항_.get('협력'), tag='행사', conv=False, coop=bool(항_.get('협력'))))
+                    새_.append(dict(start=가_, dur=나_ - 가_, text=항_['이름'] + ('(협)' if 항_.get('협력') and not any(g in 항_['이름'] for g in (협력_글자 or ['(협)'])) else ''), ext=bool(항_.get('외부', True)) and not 항_.get('협력'), tag='행사', conv=False, coop=bool(항_.get('협력'))))
                     슬롯[:] = sorted(새_, key=lambda z: z['start'])
                     점검.append((f'({선생님} 선생님 반)', d, f'{항_["이름"]}: {시각(가_)}~{시각(나_)} ' + ('협력' if 항_.get('협력') else ('외부' if 항_.get('외부', True) else '내부')) + '활동 한 칸으로 넣었어요'))
                 except Exception as e_:
