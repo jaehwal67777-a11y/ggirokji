@@ -640,7 +640,7 @@ def is_non_program_expense(prog):
     non_prog_kws = (
         '주차비', '주차료', '주차요금', '주차권', '주유', '송영', '차량비', '차량점검', '내부세차', '외부세차', '세차',
         '강사비', '강사료', '비품구입', '주간비품', '비품비', '폐기물',
-        '명절선물', '직원생일'
+        '명절선물', '직원생일', '통행료', '하이패스', '종량제', '빨래방', '세탁', '차량비'
     )
     # ★ 고침: '추석'·'설날'은 선물일 때만 비프로그램 (추석 송편 만들기 같은 활동은 그대로)
     if any(k in p for k in ('추석', '설날', '명절')) and ('선물' in p or not re.search(r'만들기|요리|활동|체험|놀이|만들|나눔', p)):
@@ -2267,7 +2267,7 @@ def generate_month_record_plan_wb(wb_tpl, m, yr, base_svc, base_hrs, children):
 def _머리줄(ws, n=10):
     out = []
     for r in range(1, min(n, ws.max_row or 1) + 1):
-        out.append([re.sub(r'[\s_/\(\)]', '', str(ws.cell(r, c).value or '')) for c in range(1, min(30, (ws.max_column or 1)) + 1)])
+        out.append([re.sub(r'[\s_/\(\)]', '', str(ws.cell(r, c).value or '')) for c in range(1, min(80, (ws.max_column or 1)) + 1)])
     return out
 
 
@@ -2719,6 +2719,7 @@ def 지출_모으기(files, m, yr, ocr, 점검):
             hit = [s for s in 사진 if s['이름'] == os.path.basename(it['사진'])]
             if hit:
                 it['사진'] = hit[0]['경로']; hit[0]['_쓴'] = True
+                it['글'] = hit[0]['글']; it['종류'] = it.get('종류') or hit[0]['종류']
             else:
                 it['사진'] = ''
     for it in items:
@@ -3041,8 +3042,32 @@ def _분(s):
     return int(mm.group(1)) * 60 + int(mm.group(2)) if mm else None
 
 
+_일반말 = {'활동', '외부', '외부활동', '체험', '외부체험', '체험활동', '프로그램', '센터', '내부', '박물관', '공원', '시장', '스포츠', '요리', '나눔'}
+
+
+def _글토막(s):
+    s = re.sub(r'\(주\)|주식회사', '', str(s or ''))
+    return re.sub(r'[^가-힣A-Za-z0-9]', '', s)
+
+
+def _같은말(a, b, n=3):
+    """두 글에 같은 낱말 조각(3글자 이상, 흔한 말 제외)이 있으면 그 길이"""
+    a, b = _글토막(a), _글토막(b)
+    best = 0
+    for i in range(len(a)):
+        for k in range(len(a), i + n - 1, -1):
+            t = a[i:k]
+            if len(t) <= best:
+                break
+            if t in b and t not in _일반말 and not t.isdigit():
+                best = len(t); break
+    return best if best >= n else 0
+
+
 def 확인서_채우기(items, children, active_hr_kids, m, 점검):
-    """영수증 시각에 기록지에서 그 활동을 한 아이들을 참여자로, 그 활동을 프로그램명으로 채워요"""
+    """영수증마다 프로그램명·참여자 채우기:
+       ① 적힌 프로그램명 ② 가게 이름과 그날 활동 이름(볼링장 ↔ 볼링장(협), 예술정원1999 …) ③ 온라인은 산 물건과 다음 활동(멸치 → 멸치볶음)
+       ④ 그래도 없으면 영수증 시각의 기록지 활동"""
     by_day = {}
     for cd in children:
         for rec in cd['records']:
@@ -3050,6 +3075,25 @@ def 확인서_채우기(items, children, active_hr_kids, m, 점검):
                 mm = re.match(r'(\d{1,2}:\d{2})~(\d{1,2}:\d{2})\s+(.*)', a)
                 if mm and '송영' not in mm.group(3):
                     by_day.setdefault(rec['day'], []).append((_분(mm.group(1)), _분(mm.group(2)), mm.group(3).strip(), cd['name']))
+
+    def 사람들(dd, 이름):
+        return sorted({s[3] for s in by_day.get(dd, []) if s[2] == 이름})
+
+    def 같은활동(lbl, 활동):
+        if not 활동:
+            return False
+        a, b = re.sub(r'\s+', '', lbl), re.sub(r'\s+', '', 활동)
+        return a == b or a in b or b in a or (a.split('-')[-1] and a.split('-')[-1] == b.split('-')[-1])
+
+    def 날찾기(days, t, 맞나):
+        for dd in days:
+            hit = [s for s in by_day.get(dd, []) if 맞나(s[2])]
+            if hit:
+                if t is not None:
+                    hit.sort(key=lambda s: 0 if s[0] - 60 <= t <= s[1] + 60 else min(abs(t - s[0]), abs(t - s[1])))
+                return dd, hit[0][2]
+        return None, None
+
     for it in items:
         it.setdefault('확인서활동', it['프로그램'] or it['가게'])
         if it['빼기']:
@@ -3060,20 +3104,51 @@ def 확인서_채우기(items, children, active_hr_kids, m, 점검):
             continue
         d = int(it['날짜'][8:10]) if it['날짜'][5:7] == f'{m:02d}' else None
         활동 = it.get('기록지활동') or (normalize_program_label(it['프로그램']) if it['프로그램'] else '')
-        if (it.get('온라인') or it.get('종류') == '온라인') and not it['참여자'] and d:
-            다음 = sorted((dd, s) for dd, ss in by_day.items() if d <= dd <= d + 10 for s in ss if re.search(r'요리|나눔|핑거|쿠킹|베이킹', s[2]))
-            if 다음:
-                d0, s0 = 다음[0]
-                it['확인서활동'] = it['프로그램'] or s0[2]
-                it['참여자'] = ', '.join(sorted({s[3] for s in by_day[d0] if s[2] == s0[2]}))
-                it['상태'] = it['상태'] or f'확인필요(온라인 구매 → {m}/{d0} {s0[2]} 재료로 넣었어요)'
-                continue
-        if it.get('온라인') or it.get('비프로그램') or it.get('종류') == '온라인':
+        온라인 = it.get('온라인') or it.get('종류') == '온라인'
+        if it.get('비프로그램') or (it['프로그램'] and is_non_program_expense(it['프로그램'])):
+            it['확인서활동'] = it['프로그램'] or 활동 or it['가게']
+            it['상태'] = it['상태'] or '공통/비프로그램'
+            continue
+        t = _분(it['시간'])
+        뒤날 = [dd for dd in range(d, d + 15)] if d else []
+        찾은 = (None, None)
+        if d:
+            # ① 적힌 프로그램명 → 그날(온라인·예매는 뒤 2주 안)
+            if 활동:
+                찾은 = 날찾기([d] + (뒤날[1:] if (온라인 or it['출처'] == '지출엑셀') else []), t, lambda l: 같은활동(l, 활동))
+            # ② 가게 이름 ↔ 활동 이름
+            if not 찾은[0] and it['가게']:
+                찾은 = 날찾기([d] + (뒤날[1:] if 온라인 else []), t, lambda l: _같은말(it['가게'], l) > 0)
+            # ③ 온라인 구매: 산 물건 글자와 다음 요리·김장 활동
+            if not 찾은[0] and 온라인:
+                글 = str(it.get('글', ''))
+                후보 = []
+                for dd in 뒤날[:11]:
+                    for lbl in dict.fromkeys(s[2] for s in by_day.get(dd, [])):
+                        if not re.search(r'요리|나눔|핑거|쿠킹|베이킹|김장', lbl):
+                            continue
+                        sc = sum(1 for w in re.findall(r'[가-힣]{2,}', lbl.split('-')[-1]) if w in 글)
+                        if '김장' in lbl and re.search(r'배추|김치|양념|무우|총각', 글):
+                            sc += 3
+                        후보.append((-sc, dd, lbl))
+                if 후보:
+                    후보.sort()
+                    찾은 = (후보[0][1], 후보[0][2])
+                    it['상태'] = it['상태'] or f'확인필요(온라인 구매 → {m}/{후보[0][1]} {후보[0][2]} 재료로 넣었어요)'
+        if 찾은[0]:
+            dd, 이름 = 찾은
+            it['확인서활동'] = it['프로그램'] if (it['프로그램'] and it['출처'] == '지출엑셀' and not 온라인) else 이름
+            if not it['참여자']:
+                it['참여자'] = ', '.join(사람들(dd, 이름))
+            it['상태'] = it['상태'] or ('정상매칭' if dd == d else f'정상매칭({m}/{dd} {이름})')
+            if not it.get('사진'):
+                it['상태'] += ' · 사진 없음'
+            continue
+        if 온라인:
             it['확인서활동'] = 활동 or it['가게']
-            it['상태'] = it['상태'] or ('온라인/사전구매' if it.get('온라인') else '공통/비프로그램')
+            it['상태'] = it['상태'] or '확인필요(온라인 구매 — 어느 활동 재료인지 적어 주세요)'
             continue
         segs = by_day.get(d, []) if d else []
-        t = _분(it['시간'])
         def at(tt):
             return [s for s in segs if s[0] <= tt < s[1]]
         cand = []
@@ -3084,15 +3159,7 @@ def 확인서_채우기(items, children, active_hr_kids, m, 점검):
                     break
         else:
             cand = segs
-        def same(lbl):
-            if not 활동:
-                return False
-            a, b = re.sub(r'\s+', '', lbl), re.sub(r'\s+', '', 활동)
-            return a == b or a in b or b in a or (a.split('-')[-1] and a.split('-')[-1] == b.split('-')[-1])
-        맞음 = [s for s in cand if same(s[2])] or [s for s in segs if same(s[2])]
-        if 맞음:
-            사람 = sorted({s[3] for s in 맞음}); 이름 = 맞음[0][2]; 상태 = '정상매칭'
-        elif cand and 활동:
+        if cand and 활동:
             사람 = sorted({s[3] for s in cand}); 이름 = 활동
             상태 = '확인필요(그 시간 기록지 활동과 영수증 가게가 달라요)'
         elif cand:
