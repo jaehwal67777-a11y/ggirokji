@@ -1470,11 +1470,13 @@ def compute_start_hr(ps, pe, hrs, song_h):
         p_min = ps[2] * 60 + ps[3]
         if (14 * 60 + 45) <= p_min <= (15 * 60):
             return 15.0 - float(song_h)
+    if ps:
+        # 광진 기준: 결제 시작 분이 0~29분이면 정시, 30~44분이면 30분, 45분 이상이면 다음 정시에 활동 시작
+        st = float(ps[2]) if ps[3] < 30 else (ps[2] + 0.5 if ps[3] < 45 else ps[2] + 1.0)
+        return st - float(song_h)   # 송영은 활동 앞에 둔다
     if pe:
         eh = float(pe[2]) if pe[3] <= 15 else (pe[2] + 0.5 if pe[3] <= 45 else pe[2] + 1.0)
         return eh - (hrs + song_h)
-    if ps:
-        return float(ps[2]) if ps[3] <= 15 else (ps[2] + 0.5 if ps[3] <= 50 else ps[2] + 1.0)
     return 15.0
 
 def build_voucher_activity_index(rows, kw, m):
@@ -1769,6 +1771,7 @@ def parse_single_schedule_ws(ws, is_weekly=False):
     if not dcols:
         dcols = {'월': 2, '화': 3, '수': 4, '목': 5, '금': 6} if is_weekly else {'월': 3, '화': 4, '수': 5, '목': 6, '금': 7}
 
+    raw_cells = {}
     if any(re.search(r'\d+/\d+~\d+/\d+', cell_merged(ws, r, 1)) for r in range(1, 10)):
         block_idx, inch, trow = 0, False, 1
         for r in range(1, ws.max_row + 1):
@@ -1798,10 +1801,26 @@ def parse_single_schedule_ws(ws, is_weekly=False):
                             act_txt = clean_sched_text(dc) if dc.startswith(tc) else normalize_program_label(f"{tc}-{dc}")
                         else:
                             act_txt = clean_sched_text(det)
+                        raw_cells.setdefault((block_idx, dow), []).append((wi, dc, target_hrs))
                         for h_slot in target_hrs:
                             hs[(h_slot, dow, wi)] = act_txt
             else:
                 inch = False
+        # 가끔 오는 특별활동: 매주 같은 수업 칸(예: 화요일 음악 3주)에 한 주만 다른 이름이 있으면
+        # 그 주는 그 칸의 분류(음악활동 등)를 붙이지 않고 '특별활동-이름'으로 둔다
+        from collections import Counter
+        for (bi, dow), lst in raw_cells.items():
+            cnt = Counter(re.sub(r'\s+', '', x[1]) for x in lst)
+            if not cnt:
+                continue
+            top, n = cnt.most_common(1)[0]
+            if n < 2:
+                continue
+            for wi, dc, hrs_ in lst:
+                if re.sub(r'\s+', '', dc) != top:
+                    lbl = normalize_program_label(f"특별활동-{clean_sched_text(dc)}")
+                    for h_slot in hrs_:
+                        hs[(h_slot, dow, wi)] = lbl
     return hs, sm, wr
 
 def load_dual_schedules(path, m=None):
@@ -1859,7 +1878,7 @@ def is_fixed_prog(lbl):
     """연장하지 않고 고정해야 하는 프로그램(송영·안전교육·외부/전문강사·협력·볼링·동물매개·특수음악·자율·단순매장)."""
     if not lbl:
         return True
-    fixed_kws = ('송영', '안전교육', '(협)', '(협력)', '협력', '볼링', '외부강사', '전문강사', '강사', '동물매개', '개인맞춤', '피아노', '난타', '합창', '음악감각', '자율활동')
+    fixed_kws = ('특별활동', '송영', '안전교육', '(협)', '(협력)', '협력', '볼링', '외부강사', '전문강사', '강사', '동물매개', '개인맞춤', '피아노', '난타', '합창', '음악감각', '자율활동')
     if any(k in lbl for k in fixed_kws):
         return True
     if any(lbl == f"지역사회탐방-{s}" for s in ('마트', '다이소', '편의점', '어린이대공원')):
@@ -3106,6 +3125,17 @@ def 확인서_채우기(items, children, active_hr_kids, m, 점검):
         활동 = it.get('기록지활동') or (normalize_program_label(it['프로그램']) if it['프로그램'] else '')
         온라인 = it.get('온라인') or it.get('종류') == '온라인'
         if it.get('비프로그램') or (it['프로그램'] and is_non_program_expense(it['프로그램'])):
+            # 주차·주유·통행료는 그날 외부활동 비용으로 넣는다
+            글자 = f"{it['프로그램']} {it['가게']}"
+            if d and re.search(r'주차|주유|통행료|고속도로|하이패스|톨게이트', 글자):
+                외부 = sorted({s_[2] for s_ in by_day.get(d, []) if re.search(r'외부활동|외부체험|\(외부\)|탐방|시장|볼링', s_[2]) and '강사' not in s_[2]},
+                            key=lambda l: -len({s_[3] for s_ in by_day.get(d, []) if s_[2] == l}))
+                if 외부:
+                    it['확인서활동'] = 외부[0]
+                    if not it['참여자']:
+                        it['참여자'] = ', '.join(사람들(d, 외부[0]))
+                    it['상태'] = it['상태'] or f"정상매칭({it['프로그램'] or '차량비'} → 그날 외부활동)"
+                    continue
             it['확인서활동'] = it['프로그램'] or 활동 or it['가게']
             it['상태'] = it['상태'] or '공통/비프로그램'
             continue
