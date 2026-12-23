@@ -2580,21 +2580,23 @@ def _jpeg크기(b):
 
 
 def _숫자정리(s):
-    s = re.sub(r'(?<=\d)[Oo](?=[\d,.\s]*\d|\s*원)', '0', s)
+    s = re.sub(r'(\d[,.]?\s?)([Oo]{1,3})(?![A-Za-z])', lambda m_: m_.group(1) + '0' * len(m_.group(2)), s)
     s = re.sub(r'(?<=\d)[Oo]', '0', s)
     return s
 
 
 def _금액들(줄):
+    """'34, 5002]' 처럼 뒤에 글자가 붙어도 앞의 34,500 을 읽어요. 쉼표 없는 숫자는 3~6자리만"""
     out = []
-    for mm in re.finditer(r'(?<![\d])(\d{1,3}(?:\s?[,.]\s?\d{3})+|\d{3,7})(?![\d])', 줄):
-        v = int(re.sub(r'[\s,.]', '', mm.group(1)))
+    for mm in re.finditer(r'(?<![\d])(\d{1,3}(?:\s?[,.]\s?\d{3})+)|(?<![\d,.])(\d{3,6})(?![\d])', 줄):
+        v = int(re.sub(r'[\s,.]', '', mm.group(1) or mm.group(2)))
         if 100 <= v <= 5000000:
             out.append(v)
     return out
 
 
-_합계말 = r'총\s*합\s*계|판\s*매\s*합\s*계|결\s*제\s*금\s*액|승\s*인\s*금\s*액|정\s*산\s*금\s*액|총\s*결\s*제|받\s*을\s*금\s*액|청\s*구\s*금\s*액|주\s*차\s*요\s*금|합\s*계|총\s*액|카드\s*/?\s*간편결제|신용카드|체크카드'
+_합계말 = r'총\s*합\s*계|판\s*매\s*합\s*계|결\s*제\s*금|승\s*인\s*금|정\s*산\s*금\s*액|총\s*결\s*제|받\s*을\s*금\s*액|청\s*구\s*금\s*액|주\s*차\s*요\s*금|합\s*계|총\s*액|간\s*편\s*결\s*제'
+_번호말 = r'카\s*드\s*번|번\s*호|승\s*인\s*번|No|NO|사업자|전화|TEL|Tel|일련|가맹점\s*번|CAT|TID'
 
 
 def _사진_정보(path, ocr, yr, m):
@@ -2632,7 +2634,10 @@ def _사진_정보(path, ocr, yr, m):
     # 금액: 합계 줄 + 공급가/부가세 맞춤
     점수 = {}
     for 줄 in 줄들:
-        vs = _금액들(re.sub(r'\d{3,4}-\d{2}-\d{4,5}|\d{4}-\d{4}-\d{4}|\d{2,4}-\d{3,4}-\d{4}', ' ', 줄))
+        if re.search(_번호말, 줄) and not re.search(_합계말, 줄):
+            continue
+        줄 = re.sub(r'20\d{2}[-/.]\s?\d{1,2}[-/.]\s?\d{1,2}|\d{1,2}:\d{2}(:\d{2})?|\d{3,4}-\d{2,4}-\d{4,5}|\d{4}-\d{4}', ' ', 줄)
+        vs = _금액들(줄)
         if not vs:
             continue
         if re.search(_합계말, 줄) and not re.search(r'과\s*세\s*합\s*계|면\s*세|공\s*급|부\s*가|할\s*인|포\s*인\s*트|잔\s*액', 줄):
@@ -2641,8 +2646,14 @@ def _사진_정보(path, ocr, yr, m):
         elif re.search(r'원', 줄):
             for v in vs:
                 점수[v] = 점수.get(v, 0) + 1
-    공급 = [v for 줄 in 줄들 if re.search(r'공\s*급|거\s*래\s*금\s*액|과\s*세\s*(매\s*출|합\s*계)|금\s*액\s*:', 줄) for v in _금액들(줄)]
-    부가 = [v for 줄 in 줄들 if re.search(r'부\s*가', 줄) for v in _금액들(줄)]
+    공급, 부가 = [], []
+    for 줄 in 줄들:
+        mm = re.search(r'부\s*가|(?<![가-힣])가\s*세', 줄)
+        앞, 뒤 = (줄[:mm.start()], 줄[mm.start():]) if mm else (줄, '')
+        if re.search(r'공\s*급|거\s*래\s*금|과\s*세\s*(매\s*출|합\s*계)|금\s*[액맥]\s*[:：]', 앞):
+            공급 += _금액들(앞)
+        if 뒤:
+            부가 += _금액들(뒤)
     for a in 공급:
         for b in 부가:
             if abs(a / 10 - b) <= 2 and a + b >= 100:
@@ -2657,9 +2668,12 @@ def _사진_정보(path, ocr, yr, m):
         if mm and re.search(r'[가-힣]{2,}', mm.group(1)):
             info['가게'] = re.split(r'\s{2,}|대표|TEL|Tel|전화', mm.group(1))[0].strip(' :()'); break
     if not info['가게']:
-        for 줄 in 줄들[:6]:
-            if re.search(r'[가-힣]{2,}', 줄) and not re.search(r'매출|전표|영수증|승인|카드|거래명세', 줄):
-                info['가게'] = re.sub(r'["“”(주)]', '', 줄).strip()[:20]; break
+        for 줄 in 줄들[:8]:
+            t_ = re.sub(r'["“”]|\(주\)', '', 줄).strip()
+            한 = len(re.findall(r'[가-힣]', t_))
+            if 한 >= 2 and 한 / max(1, len(t_.replace(' ', ''))) >= 0.5 and len(t_) <= 24 and \
+                    not re.search(r'매출|전표|영수증|승인|카드|거래명세|맹점|주소|사업자|대표|전화|매장|본사', t_):
+                info['가게'] = t_; break
     low = 글.lower()
     if 'coupang' in low or '쿠팡' in 글 or '거래명세' in 글:
         info['종류'] = '온라인'; info['가게'] = info['가게'] if '쿠팡' in info['가게'] else '쿠팡'
