@@ -35,10 +35,17 @@ except ImportError:
 수입_금액 = 0                  # 확인서 1쪽 '수입' 칸
 확인서_날짜 = '월'             # '월' = 그달 1일~말일, '영수증' = 첫 영수증~마지막 영수증 날짜
 강사비_받는분 = []             # 계좌이체로 강사비를 받는 분 이름. 통장 내역에서 이 이름이 있는 출금은 사진이 없어도 지출로 넣어요. 예: ['홍길동']
-외부강사_수업 = []             # 외부강사 수업 시간표. 예: [{'이름': '창의미술-종이접기(외부강사)', '요일': '월', '시작': 16, '끝': 17}]
+외부강사_수업 = []             # 외부강사 수업·특별활동. 예: [{'이름': '동물친구교실', '종류': '특별활동', '요일': '화', '주차': '마지막', '시작': 16, '끝': 17}]
+그룹_같은활동 = True           # 같은 날 같은 선생님(그룹)이 같은 시간에 함께 있으면 활동을 똑같이 맞춰요
+시작_30분부터 = 30             # 결제 시작이 이 분(分) 이상이면 30분에 활동 시작 (예: 8:30~8:44 → 8:30)
+시작_다음정시부터 = 45         # 결제 시작이 이 분 이상이면 다음 정시에 활동 시작 (예: 8:45~8:59 → 9:00)
+차량비는_외부활동 = True        # 주차·주유·통행료 영수증은 그날 외부활동(볼링 포함) 비용으로 넣어요
+시간표_특별활동_찾기 = True     # 시간표에서 매주 같은 수업 칸에 한 주만 다른 이름이 있으면 '특별활동'으로 따로 적어요
+활동이름_바꾸기 = {}            # 기록지 활동 이름을 바꿔요. 예: {'자율활동-문제집': '자율활동-학습지'}
 
 설정_이름들 = ['처리할_월', '외부강사는_내부', '결제오류_인력바꾸기', '결제오류_문구', '추가_휴일', '카드내역_뺄_글자',
-            '재료비_글자', '수입_금액', '확인서_날짜', '강사비_받는분', '외부강사_수업']
+            '재료비_글자', '수입_금액', '확인서_날짜', '강사비_받는분', '외부강사_수업',
+            '그룹_같은활동', '시작_30분부터', '시작_다음정시부터', '차량비는_외부활동', '시간표_특별활동_찾기', '활동이름_바꾸기']
 설정_설명 = {
     '처리할_월': "만들 달. 0이면 결제내역에서 가장 마지막 달을 만들어요. 예: 11",
     '외부강사는_내부': "True = '(외부강사)' 수업은 내부 시간으로 세요. False = 예전처럼 외부로 세요",
@@ -50,7 +57,13 @@ except ImportError:
     '수입_금액': "지출내역확인서 1쪽 '수입' 칸 금액",
     '확인서_날짜': "'월' = 확인서 1쪽 날짜를 그달 1일~말일로, '영수증' = 첫 영수증~마지막 영수증 날짜로",
     '강사비_받는분': "강사비를 계좌이체로 받는 분 이름. 통장 내역에서 이 이름이 있는 출금은 영수증 사진이 없어도 지출로 넣어요. 예: ['홍길동']",
-    '외부강사_수업': "외부강사 수업 시간. 홈페이지의 [외부강사 수업 시간] 칸에서 넣으면 이 줄이 생겨요. 시간표 엑셀의 외부강사 칸 대신 이 시간을 써요",
+    '외부강사_수업': "외부강사 수업·특별활동 시간. 홈페이지의 [특별활동·외부강사 수업] 칸에서 넣으면 이 줄이 생겨요",
+    '그룹_같은활동': "True = 같은 날 같은 선생님 그룹이 함께 있는 시간은 활동을 똑같이 맞춰요",
+    '시작_30분부터': "결제 시작이 몇 분 이상이면 30분에 시작으로 볼지 (기본 30)",
+    '시작_다음정시부터': "결제 시작이 몇 분 이상이면 다음 정시에 시작으로 볼지 (기본 45)",
+    '차량비는_외부활동': "True = 주차·주유·통행료 영수증을 그날 외부활동 비용으로 넣어요",
+    '시간표_특별활동_찾기': "True = 시간표에서 매주 같은 칸에 한 주만 다른 이름이 있으면 '특별활동-이름'으로 적어요",
+    '활동이름_바꾸기': "기록지 활동 이름 바꾸기. 예: {'자율활동-문제집': '자율활동-학습지'}",
 }
 
 
@@ -1472,7 +1485,7 @@ def compute_start_hr(ps, pe, hrs, song_h):
             return 15.0 - float(song_h)
     if ps:
         # 광진 기준: 결제 시작 분이 0~29분이면 정시, 30~44분이면 30분, 45분 이상이면 다음 정시에 활동 시작
-        st = float(ps[2]) if ps[3] < 30 else (ps[2] + 0.5 if ps[3] < 45 else ps[2] + 1.0)
+        st = float(ps[2]) if ps[3] < 시작_30분부터 else (ps[2] + 0.5 if ps[3] < 시작_다음정시부터 else ps[2] + 1.0)
         return st - float(song_h)   # 송영은 활동 앞에 둔다
     if pe:
         eh = float(pe[2]) if pe[3] <= 15 else (pe[2] + 0.5 if pe[3] <= 45 else pe[2] + 1.0)
@@ -1809,7 +1822,7 @@ def parse_single_schedule_ws(ws, is_weekly=False):
         # 가끔 오는 특별활동: 매주 같은 수업 칸(예: 화요일 음악 3주)에 한 주만 다른 이름이 있으면
         # 그 주는 그 칸의 분류(음악활동 등)를 붙이지 않고 '특별활동-이름'으로 둔다
         from collections import Counter
-        for (bi, dow), lst in raw_cells.items():
+        for (bi, dow), lst in (raw_cells.items() if 시간표_특별활동_찾기 else []):
             cnt = Counter(re.sub(r'\s+', '', x[1]) for x in lst)
             if not cnt:
                 continue
@@ -2882,18 +2895,23 @@ def 기록지_만들기(vrows, is_j, yr, m, files, items, 점검):
     print(f"[{m}월] 영수증 {len(items)}건 중 기록지 활동명에 반영 {len(rcpt_rows)}건")
     st_ov, sat_ov, child_ov, sat_child_ov = assign_receipts_by_participants_and_staff(
         vrows, kw, yr, m, rcpt_rows, h_sched_a, h_sched_d, wk_rng_a, wk_rng_d)
-    if 외부강사_수업:                     # ★ 홈페이지에서 정한 외부강사 시간: 시간표 엑셀의 외부강사 칸 대신 이 시간을 써요
-        for hs_ in (h_sched_a, h_sched_d):
-            for k_ in [k_ for k_, v_ in hs_.items() if re.search(r'외부강사|전문강사', str(v_))]:
-                del hs_[k_]
+    if 외부강사_수업:                     # ★ 홈페이지에서 정한 외부강사·특별활동 시간
+        if any(str(c_.get('종류', '강사')) != '특별활동' for c_ in 외부강사_수업):
+            for hs_ in (h_sched_a, h_sched_d):     # 강사 수업을 홈페이지에서 정했으면 시간표 엑셀의 외부강사 칸 대신 이 시간을 써요
+                for k_ in [k_ for k_, v_ in hs_.items() if re.search(r'외부강사|전문강사', str(v_))]:
+                    del hs_[k_]
         요일표 = ['월', '화', '수', '목', '금', '토', '일']
         n_수업 = 0
         for c_ in 외부강사_수업:
             이름 = str(c_.get('이름', '')).strip()
             if not 이름:
                 continue
-            if '강사' not in 이름:
+            if str(c_.get('종류', '강사')) == '특별활동':
+                if not 이름.startswith('특별활동'):
+                    이름 = f'특별활동-{이름}'
+            elif '강사' not in 이름:
                 이름 += '(외부강사)'
+            주차_ = str(c_.get('주차', '') or '').strip()
             날들 = []
             for dd in range(1, calendar.monthrange(yr, m)[1] + 1):
                 dt_ = datetime.date(yr, m, dd)
@@ -2904,7 +2922,10 @@ def 기록지_만들기(vrows, is_j, yr, m, files, items, 점검):
                     if len(p_) >= 2 and (p_[-2], p_[-1]) == (m, dd) and (len(p_) < 3 or p_[0] == yr):
                         날들.append(dd)
                 elif c_.get('요일') and 요일표[dt_.weekday()] in str(c_['요일']):
-                    날들.append(dd)
+                    n번째 = (dd - 1) // 7 + 1
+                    마지막 = dd + 7 > calendar.monthrange(yr, m)[1]
+                    if not 주차_ or (주차_ == '마지막' and 마지막) or (주차_.isdigit() and int(주차_) == n번째):
+                        날들.append(dd)
             a_, b_ = float(c_.get('시작', 0)), float(c_.get('끝', 0))
             사람만 = set(c_.get('이용자') or [])
             for dd in 날들:
@@ -2912,9 +2933,12 @@ def 기록지_만들기(vrows, is_j, yr, m, files, items, 점검):
                     for kid in active_hr_kids.get((dd, hr), set()):
                         if 사람만 and kid not in 사람만:
                             continue
-                        child_ov.setdefault((dd, hr, kid), 이름)
+                        if str(c_.get('종류', '강사')) == '특별활동':
+                            child_ov[(dd, hr, kid)] = 이름          # 특별활동은 그날 다른 활동보다 먼저
+                        else:
+                            child_ov.setdefault((dd, hr, kid), 이름)
                         n_수업 += 1
-        print(f'외부강사 수업 {len(외부강사_수업)}개를 홈페이지에서 정한 시간으로 넣었어요 ({n_수업}칸)')
+        print(f'특별활동·외부강사 수업 {len(외부강사_수업)}개를 홈페이지에서 정한 시간으로 넣었어요 ({n_수업}칸)')
 
     from collections import Counter
     pmap = {}
@@ -3019,7 +3043,11 @@ def 기록지_만들기(vrows, is_j, yr, m, files, items, 점검):
                     acts.append(f"{fmt_hr(shr)}~{fmt_hr(shr + sh)} 송영서비스")
             if safety_map and (m, d, ch_name) in safety_map:
                 if yr in safety_years.get((m, d, ch_name), {yr}):        # ★ 고침: 다른 해 안전교육 엑셀이면 넣지 않아요
-                    acts = apply_safety_to_acts(acts, ch_name, m, d, safety_map, log_fn=print, free_ranges=orig_free_ranges)
+                    def _안전기록(msg, _n=ch_name, _d=d):
+                        print(msg)
+                        if '생략' in msg:
+                            점검.append((_n, f'{m}/{_d}', '안전교육이 그날 활동 시간과 겹치지 않아 기록지에 넣지 못했어요. 안전교육 엑셀 시간을 확인해 주세요'))
+                    acts = apply_safety_to_acts(acts, ch_name, m, d, safety_map, log_fn=_안전기록, free_ranges=orig_free_ranges)
             note = "\n".join(dict.fromkeys(x for x in notes if x))
             acts = merge_acts(acts)
             ext_h = coop_h = 0.0
@@ -3050,7 +3078,132 @@ def 기록지_만들기(vrows, is_j, yr, m, files, items, 점검):
         children.append({'name': ch_name, 'primary_staff': p_st, 'records': c_recs,
                          'plan_date_obj': last_wkday(yr - 1 if m == 1 else yr, 12 if m == 1 else m - 1), 'rec_date_obj': last_wkday(yr, m),
                          'act_hours': sum(r['hours'] for r in c_recs), 'req_txt': pool[ci % len(pool)] if pool else ""})
+    if 그룹_같은활동:
+        n_, 알림_ = 그룹_맞추기(children)
+        if n_:
+            print(f'같은 그룹·같은 시간인데 활동이 달랐던 {n_}칸을 같은 활동으로 맞췄어요')
+        for nm_, d_ in dict.fromkeys((a, b) for a, b, _ in 알림_):
+            점검.append((nm_, f'{m}/{d_}', '같은 선생님 그룹의 다른 아이는 이 시간에 안전교육을 했는데, 이 아이는 안전교육 엑셀에 없어요. 같이 했으면 안전교육 엑셀에 이름을 넣어 주세요'))
+    if 활동이름_바꾸기:
+        for ch in children:
+            for rec in ch['records']:
+                rec['acts'] = merge_acts([_이름바꿈(a) for a in rec['acts']])
     return children, base_svc, base_hrs, kw, active_hr_kids
+
+
+def _이름바꿈(a):
+    mm = re.match(r'(\d{1,2}:\d{2}~\d{1,2}:\d{2})\s+(.*)', a)
+    if not mm:
+        return a
+    lbl = mm.group(2)
+    for k, v in 활동이름_바꾸기.items():
+        if lbl == k or lbl.endswith(k):
+            lbl = lbl[: len(lbl) - len(k)] + v
+    return f"{mm.group(1)} {lbl}"
+
+
+def _고정칸(lbl):
+    return ('안전교육' in lbl) or is_fixed_prog(lbl)
+
+
+def 그룹_맞추기(children):
+    """같은 날 같은 선생님(그룹) 아이들이 같은 시간에 있으면 활동을 똑같이 맞춰요.
+       - 겹치는 시간마다: 고정 수업(안전교육·강사·협력·특별활동)이 있으면 그것, 없으면 먼저 와서 하고 있던 아이의 활동
+       - 송영 시간은 건드리지 않아요
+       - 맞추고 나서 혼자 있는 시간에 같은 활동이 떨어져 두 번 나오면 바로 앞(없으면 뒤) 활동으로 이어 붙여요"""
+    def 쪼개기(acts):
+        out = []
+        for a in acts:
+            mm = re.match(r'(\d{1,2}):(\d{2})~(\d{1,2}):(\d{2})\s+(.*)', a)
+            if mm:
+                out.append([int(mm.group(1)) * 60 + int(mm.group(2)), int(mm.group(3)) * 60 + int(mm.group(4)), mm.group(5).strip()])
+        return out
+
+    def 글(segs):
+        return [f"{fmt_hr(a / 60)}~{fmt_hr(b / 60)} {l}" for a, b, l in segs]
+
+    groups = {}
+    알림 = set()
+    for ch in children:
+        for rec in ch['records']:
+            rec['_이름'] = ch['name']
+            if rec['acts'] and rec.get('dow') != '토':
+                groups.setdefault((rec['day'], rec['staff']), []).append(rec)
+    n바꿈 = 0
+    for (d, st), recs in groups.items():
+        if len(recs) < 2:
+            continue
+        segs = {id(r): 쪼개기(r['acts']) for r in recs}
+        cuts = sorted({t for r in recs for a, b, _ in segs[id(r)] for t in (a, b)})
+        # 작은 칸으로 나누기
+        pieces = {id(r): [] for r in recs}
+        for r in recs:
+            for a, b, l in segs[id(r)]:
+                for i in range(len(cuts) - 1):
+                    x, y = cuts[i], cuts[i + 1]
+                    if a <= x and y <= b:
+                        pieces[id(r)].append([x, y, l, a, False])   # 시작, 끝, 활동, 원래 시작, 같이 있음
+        for i in range(len(cuts) - 1):
+            x, y = cuts[i], cuts[i + 1]
+            here = [(r, pc) for r in recs for pc in pieces[id(r)] if pc[0] == x and '송영' not in pc[2]]
+            if len(here) < 2:
+                continue
+            for _, pc in here:
+                pc[4] = True
+            # 안전교육은 엑셀에 적힌 아이만 받아요 (다른 아이에게 옮기지 않고 점검표에 알려요)
+            안전 = [(r_, pc) for r_, pc in here if '안전교육' in pc[2]]
+            if 안전 and len(안전) < len(here):
+                for r_, pc in here:
+                    if '안전교육' not in pc[2]:
+                        알림.add((r_['_이름'], d, f"{x // 60}:{x % 60:02d}"))
+                here = [(r_, pc) for r_, pc in here if '안전교육' not in pc[2]]
+                if len(here) < 2:
+                    continue
+            labels = {pc[2] for _, pc in here}
+            if len(labels) == 1:
+                continue
+            고정 = [pc[2] for _, pc in here if _고정칸(pc[2])]
+            if 고정:
+                pick = max(set(고정), key=고정.count)
+            else:
+                pick = min(here, key=lambda t: (t[1][3], t[0].get('staff', '')))[1][2]
+            for _, pc in here:
+                if pc[2] != pick:
+                    pc[2] = pick
+                    n바꿈 += 1
+        for r in recs:
+            ps = sorted(pieces[id(r)], key=lambda p: p[0])
+            # 혼자 있는 칸에서 같은 활동이 떨어져 다시 나오면 앞/뒤 활동으로 이어 붙이기
+            for _ in range(3):
+                for j, pc in enumerate(ps):
+                    if pc[4] or '송영' in pc[2] or _고정칸(pc[2]):
+                        continue
+                    other = [q for k, q in enumerate(ps) if k != j and q[2] == pc[2]]
+                    if not other:
+                        continue
+                    nb = ps[j - 1] if j > 0 and ps[j - 1][1] == pc[0] and '송영' not in ps[j - 1][2] else (
+                        ps[j + 1] if j + 1 < len(ps) and ps[j + 1][0] == pc[1] and '송영' not in ps[j + 1][2] else None)
+                    if nb is not None and nb[2] != pc[2] and not any(q[1] == pc[0] or q[0] == pc[1] for q in other):
+                        pc[2] = nb[2]
+            new = []
+            for a, b, l, _, _ in ps:
+                if new and new[-1][2] == l and new[-1][1] == a:
+                    new[-1][1] = b
+                else:
+                    new.append([a, b, l])
+            r['acts'] = 글(new)
+            ext_old, coop_old = r.get('ext_h', 0), r.get('coop_h', 0)
+            ext_h = coop_h = 0.0
+            for a, b, l in new:
+                if '안전교육' in l or '송영서비스' in l:
+                    continue
+                if '(협)' in l or '(협력)' in l:
+                    coop_h += (b - a) / 60
+                elif _외부인가(l):
+                    ext_h += (b - a) / 60
+            r['in_h'] = round(max(0.0, r.get('in_h', 0) + ext_old + coop_old - ext_h - coop_h), 2)
+            r['ext_h'], r['coop_h'] = round(ext_h, 2), round(coop_h, 2)
+    return n바꿈, sorted(알림)
 
 _HWPX_BUNDLE_B64 = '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'
 
@@ -3127,7 +3280,7 @@ def 확인서_채우기(items, children, active_hr_kids, m, 점검):
         if it.get('비프로그램') or (it['프로그램'] and is_non_program_expense(it['프로그램'])):
             # 주차·주유·통행료는 그날 외부활동 비용으로 넣는다
             글자 = f"{it['프로그램']} {it['가게']}"
-            if d and re.search(r'주차|주유|통행료|고속도로|하이패스|톨게이트', 글자):
+            if 차량비는_외부활동 and d and re.search(r'주차|주유|통행료|고속도로|하이패스|톨게이트', 글자):
                 외부 = sorted({s_[2] for s_ in by_day.get(d, []) if re.search(r'외부활동|외부체험|\(외부\)|탐방|시장|볼링', s_[2]) and '강사' not in s_[2]},
                             key=lambda l: -len({s_[3] for s_ in by_day.get(d, []) if s_[2] == l}))
                 if 외부:
