@@ -2217,7 +2217,7 @@ def generate_month_record_plan_wb(wb_tpl, m, yr, base_svc, base_hrs, children):
             sset("E4", cd['primary_staff'])
             sset("F4", "(대체인력)")
             sset("G4", subs)
-            sset("D5", f"□ 월 {base_hrs}시간")
+            sset("D5", f"■ 월 {base_hrs}시간")
             sset("D6", f"월 (  {cd['act_hours']:g}  )시간")
             sset("D7", "")
             sset("H7", s_rich)
@@ -2285,6 +2285,8 @@ def generate_month_record_plan_wb(wb_tpl, m, yr, base_svc, base_hrs, children):
             ]
             for fi, (hp, tx, al, fz, ib) in enumerate(foots, 1):
                 fn = sum_r + fi
+                if tx.startswith("제공기관 명"):
+                    _직인_넣기(ws, fn)
                 ws.row_dimensions[fn].height = hp
                 ws.merge_cells(f"A{fn}:O{fn}")
                 sset(f"A{fn}", tx)
@@ -2293,6 +2295,62 @@ def generate_month_record_plan_wb(wb_tpl, m, yr, base_svc, base_hrs, children):
                     ws.cell(fn, c).font = Font(name="맑은 고딕", size=fz, bold=ib)
 
     return wb_o
+
+
+# ==================== 직인 (제공기관 명 (인) 자리에 늘 들어가는 도장 그림) ====================
+_직인_B64 = ''          # 센터 직인 그림(png/jpg)을 base64로. 비어 있으면 작업 폴더의 '직인.png'(또는 .jpg)를 써요
+직인_크기_cm = 1.8       # 기록지에 찍히는 직인 크기 (가로·세로 중 긴 쪽)
+직인_가로_cm = 0.9      # N열 왼쪽에서 오른쪽으로 얼마나 옮길지
+직인_세로_cm = 0.3       # 아래로 얼마나 내릴지
+
+
+def _그림크기(b):
+    if b[:8] == b'\x89PNG\r\n\x1a\n':
+        import struct
+        w, h = struct.unpack('>II', b[16:24])
+        return w, h, 'png'
+    wh = _jpeg크기(b)
+    return (wh[0], wh[1], 'jpeg') if wh else (100, 100, 'png')
+
+
+def _직인_바이트():
+    if _직인_B64:
+        return base64.b64decode(_직인_B64)
+    for n in ('직인.png', '직인.jpg', '직인.jpeg'):
+        if os.path.exists(n):
+            return open(n, 'rb').read()
+    return None
+
+
+def _직인_넣기(ws, row):
+    b = _직인_바이트()
+    if not b:
+        return
+    from openpyxl.drawing.image import Image as _XlImage
+    from openpyxl.drawing.spreadsheet_drawing import OneCellAnchor, AnchorMarker
+    from openpyxl.drawing.xdr import XDRPositiveSize2D
+    from openpyxl.utils.units import cm_to_EMU
+
+    class _그림(_XlImage):
+        def __init__(self, data):
+            self.ref = None
+            self._b = data
+            self.width, self.height, self.format = _그림크기(data)
+
+        def _data(self):
+            return self._b
+
+    img = _그림(b)
+    w, h = img.width, img.height
+    big = cm_to_EMU(직인_크기_cm)
+    ew, eh = (big, int(big * h / w)) if w >= h else (int(big * w / h), big)
+    # '(인)' 글자 위: 오른쪽 정렬 글 끝에서 조금 안쪽 (M열 근처), 세로는 그 줄 가운데
+    위줄 = (ws.row_dimensions[row - 1].height or 15) * 12700
+    이줄 = (ws.row_dimensions[row].height or 15) * 12700
+    off = int(위줄 + 이줄 / 2 - eh / 2 + cm_to_EMU(직인_세로_cm))
+    marker = AnchorMarker(col=13, colOff=cm_to_EMU(직인_가로_cm), row=row - 2, rowOff=max(0, off))
+    img.anchor = OneCellAnchor(_from=marker, ext=XDRPositiveSize2D(ew, eh))
+    ws.add_image(img)
 
 
 # ==================== 파일 알아보기 ====================
@@ -2315,6 +2373,8 @@ def 파일_분류(폴더='.'):
         if fn.startswith(('~$', '_')) or fn == '지점설정.txt' or os.path.isdir(p):
             continue
         if low.endswith(('.jpg', '.jpeg', '.png')):
+            if os.path.splitext(os.path.basename(p))[0] == '직인':
+                continue                      # 직인 그림은 영수증이 아니에요
             out['사진'].append(p); continue
         if low.endswith(('.hwpx', '.hwp')):
             out['한글'].append(p); continue
@@ -3083,7 +3143,7 @@ def 기록지_만들기(vrows, is_j, yr, m, files, items, 점검):
         if n_:
             print(f'같은 그룹·같은 시간인데 활동이 달랐던 {n_}칸을 같은 활동으로 맞췄어요')
         for nm_, d_ in dict.fromkeys((a, b) for a, b, _ in 알림_):
-            점검.append((nm_, f'{m}/{d_}', '같은 선생님 그룹의 다른 아이는 이 시간에 안전교육을 했는데, 이 아이는 안전교육 엑셀에 없어요. 같이 했으면 안전교육 엑셀에 이름을 넣어 주세요'))
+            점검.append((nm_, f'{m}/{d_}', '같은 선생님 그룹이라 안전교육을 같이 한 것으로 맞췄어요. 안전교육 엑셀(참여 이용자)에도 이 아이 이름을 넣어 주세요'))
     if 활동이름_바꾸기:
         for ch in children:
             for rec in ch['records']:
@@ -3127,7 +3187,7 @@ def 그룹_맞추기(children):
     for ch in children:
         for rec in ch['records']:
             rec['_이름'] = ch['name']
-            if rec['acts'] and rec.get('dow') != '토':
+            if rec['acts']:
                 groups.setdefault((rec['day'], rec['staff']), []).append(rec)
     n바꿈 = 0
     for (d, st), recs in groups.items():
@@ -3150,15 +3210,12 @@ def 그룹_맞추기(children):
                 continue
             for _, pc in here:
                 pc[4] = True
-            # 안전교육은 엑셀에 적힌 아이만 받아요 (다른 아이에게 옮기지 않고 점검표에 알려요)
+            # 같은 그룹은 무조건 같은 활동: 안전교육도 같이 한 것으로 맞추고, 엑셀에 없던 아이는 점검표에 알려요
             안전 = [(r_, pc) for r_, pc in here if '안전교육' in pc[2]]
             if 안전 and len(안전) < len(here):
                 for r_, pc in here:
                     if '안전교육' not in pc[2]:
                         알림.add((r_['_이름'], d, f"{x // 60}:{x % 60:02d}"))
-                here = [(r_, pc) for r_, pc in here if '안전교육' not in pc[2]]
-                if len(here) < 2:
-                    continue
             labels = {pc[2] for _, pc in here}
             if len(labels) == 1:
                 continue
