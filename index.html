@@ -152,6 +152,20 @@ pre.log{margin:0;max-height:260px;overflow:auto;background:var(--code);border-ra
         <input id="month" type="number" min="1" max="12" placeholder="자동" style="width:110px">
       </label>
     </div>
+      <details class="cat ev" id="tcBox" hidden open style="margin-bottom:12px">
+        <summary>👩‍🏫 외부강사 수업 시간 <span class="sub">(강사님 스케줄이 바뀌면 여기서 고치세요)</span></summary>
+        <p class="hint">여기 넣은 시간이 시간표 엑셀의 외부강사 칸보다 먼저예요. 요일을 고르면 매주, 날짜를 고르면 그날만 들어가요. 그 시간에 온 아이들 기록지에 이 수업이 들어가요.</p>
+        <div class="evGrid">
+          <label class="f">수업 이름<input type="text" id="tcName" placeholder="예: 창의미술-종이접기"></label>
+          <label class="f">매주 요일<select id="tcDow"><option value="">(날짜로 넣기)</option><option>월</option><option>화</option><option>수</option><option>목</option><option>금</option><option>토</option></select></label>
+          <label class="f">또는 날짜<input type="date" id="tcDate"></label>
+          <label class="f">시작<select id="tcStart"></select></label>
+          <label class="f">끝<select id="tcEnd"></select></label>
+          <label class="f"><span>대상 아이 <span class="sub" style="display:inline">(비우면 그 시간에 온 아이 전원)</span></span><input type="text" id="tcUsers" placeholder="예: 구교하, 김도욱"></label>
+        </div>
+        <div class="row" style="margin-top:10px"><button class="primary" id="tcAdd" type="button">수업 넣기</button><span class="sub" id="tcMsg"></span></div>
+        <div id="tcList" class="evList"></div>
+      </details>
     <details id="cfgBox">
       <summary>이 지점 설정 보기·고치기 <span class="sub">(보통은 안 건드려도 돼요)</span></summary>
       <p class="hint">"=" 오른쪽 값만 고치세요. 줄 맨 앞에 #이 있으면 설명이에요. 고친 내용은 이 브라우저에 저장돼요.</p>
@@ -170,20 +184,6 @@ pre.log{margin:0;max-height:260px;overflow:auto;background:var(--code);border-ra
         </div>
         <div class="row" style="margin-top:10px"><button class="primary" id="evAdd" type="button">행사 넣기</button><span class="sub" id="evMsg"></span></div>
         <div id="evList" class="evList"></div>
-      </details>
-      <details class="cat ev" id="tcBox" hidden>
-        <summary>👩‍🏫 외부강사 수업 시간 <span class="sub">(강사님 스케줄이 바뀌면 여기서 고치세요)</span></summary>
-        <p class="hint">여기 넣은 시간이 시간표 엑셀의 외부강사 칸보다 먼저예요. 요일을 고르면 매주, 날짜를 고르면 그날만 들어가요. 그 시간에 온 아이들 기록지에 이 수업이 들어가요.</p>
-        <div class="evGrid">
-          <label class="f">수업 이름<input type="text" id="tcName" placeholder="예: 창의미술-종이접기"></label>
-          <label class="f">매주 요일<select id="tcDow"><option value="">(날짜로 넣기)</option><option>월</option><option>화</option><option>수</option><option>목</option><option>금</option><option>토</option></select></label>
-          <label class="f">또는 날짜<input type="date" id="tcDate"></label>
-          <label class="f">시작<select id="tcStart"></select></label>
-          <label class="f">끝<select id="tcEnd"></select></label>
-          <label class="f"><span>대상 아이 <span class="sub" style="display:inline">(비우면 그 시간에 온 아이 전원)</span></span><input type="text" id="tcUsers" placeholder="예: 구교하, 김도욱"></label>
-        </div>
-        <div class="row" style="margin-top:10px"><button class="primary" id="tcAdd" type="button">수업 넣기</button><span class="sub" id="tcMsg"></span></div>
-        <div id="tcList" class="evList"></div>
       </details>
       <details class="cat" id="catBox">
         <summary>📖 설정할 수 있는 항목 전체 보기</summary>
@@ -339,6 +339,19 @@ function canvasFrom(src,mx,rot){
   var g=c.getContext('2d'); g.fillStyle='#fff'; g.fillRect(0,0,c.width,c.height);
   g.translate(c.width/2,c.height/2); g.rotate(rot*Math.PI/180); g.drawImage(src,-W/2,-H/2,W,H); return c;
 }
+function tableClean(c){
+  /* 표 선(긴 가로·세로줄)을 지우고 흑백으로: 쿠팡 거래명세표 같은 표 글씨를 읽기 쉽게 */
+  var w=c.width,h=c.height,g=c.getContext('2d'),im=g.getImageData(0,0,w,h),d=im.data,n=w*h,gray=new Uint8Array(n),hist=new Array(256).fill(0);
+  for(var i=0;i<n;i++){var v=(d[i*4]*299+d[i*4+1]*587+d[i*4+2]*114)/1000|0;gray[i]=v;hist[v]++}
+  var sum=0;for(var t=0;t<256;t++)sum+=t*hist[t];var sB=0,wB=0,best=0,th=128;
+  for(t=0;t<256;t++){wB+=hist[t];if(!wB)continue;var wF=n-wB;if(!wF)break;sB+=t*hist[t];var mB=sB/wB,mF=(sum-sB)/wF,bt=wB*wF*(mB-mF)*(mB-mF);if(bt>best){best=bt;th=t}}
+  var ink=new Uint8Array(n);for(i=0;i<n;i++)ink[i]=gray[i]<=th?1:0;
+  var L=Math.max(60,Math.round(Math.min(w,h)*0.03)),kill=new Uint8Array(n),y,x,run;
+  for(y=0;y<h;y++){run=0;for(x=0;x<=w;x++){if(x<w&&ink[y*w+x])run++;else{if(run>=L)for(var k=x-run;k<x;k++)kill[y*w+k]=1;run=0}}}
+  for(x=0;x<w;x++){run=0;for(y=0;y<=h;y++){if(y<h&&ink[y*w+x])run++;else{if(run>=L)for(k=y-run;k<y;k++)kill[k*w+x]=1;run=0}}}
+  for(i=0;i<n;i++){var v2=(ink[i]&&!kill[i])?0:255;d[i*4]=d[i*4+1]=d[i*4+2]=v2;d[i*4+3]=255}
+  g.putImageData(im,0,0); return c;
+}
 function ocrScore(t){t=t||'';return (t.match(/[가-힣]{2,}/g)||[]).length+5*(t.match(/20\d\d\s*[.\/\-]\s*\d{1,2}\s*[.\/\-]\s*\d{1,2}|\d{2}\/\d{2}\/\d{2}/g)||[]).length+3*(t.match(/\d{1,3},\s?\d{3}/g)||[]).length}
 async function toJpeg(c){var b=await new Promise(function(ok){c.toBlob(ok,'image/jpeg',0.85)});return await b.arrayBuffer()}
 async function pdfPages(f){
@@ -371,6 +384,7 @@ async function prepPhotos(){
     rs.textContent='영수증 글자 읽기 준비 중… (처음 한 번은 1분쯤 걸려요)';
     if(!window.Tesseract) await within(loadScript('https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js'),30000);
     worker=await within(Tesseract.createWorker(['kor','eng']),120000);
+    try{ await worker.setParameters({tessedit_pageseg_mode:'6'}); }catch(e){}
   }catch(e){ worker=null; }
   for(var i=0;i<list.length;i++){
     var it=list[i], rot=0, text='';
@@ -385,6 +399,11 @@ async function prepPhotos(){
         }
         rs.textContent='영수증 읽는 중… '+(i+1)+' / '+list.length;
         text=((await within(worker.recognize(canvasFrom(it.src,2000,rot)),90000)).data||{}).text||'';
+        if(/coupang|쿠팡|거래\s*명\s*세/i.test(text)){
+          rs.textContent='영수증 읽는 중… '+(i+1)+' / '+list.length+' (표 자세히 읽는 중)';
+          var t2=((await within(worker.recognize(tableClean(canvasFrom(it.src,5200,rot))),120000)).data||{}).text||'';
+          text=text+'\n'+t2;
+        }
       }
       var small=await toJpeg(canvasFrom(it.src,1400,rot));
       if(it.file){ it.file.small=small; it.file.name=it.name; } else state.extra.push({name:it.name,small:small});

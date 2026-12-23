@@ -31,7 +31,7 @@ except ImportError:
 카드내역_뺄_글자 = ['급여', '월급', '상여', '퇴직', '보험', '연금', '공단', '국세', '지방세', '세금', '원천세', '부가세',
                  '이체', '송금', '수수료', '이자', '대출', '카드대금', '자동이체', '공과금', '관리비', '임대료', '월세',
                  '통신', '전기요금', '가스요금', '수도요금', '보증금', '환불', '취소']
-재료비_글자 = ['재료', '식자재', '쿠팡', 'coupang', '로켓배송', '구매', '구입', '물품', '간식']   # 마트·다이소·편의점은 가게 이름으로 따로 알아봐요
+재료비_글자 = []   # (지금은 안 써요) 온라인 구매는 재료비, 가게에서 산 것은 프로그램비로 자동
 수입_금액 = 0                  # 확인서 1쪽 '수입' 칸
 확인서_날짜 = '월'             # '월' = 그달 1일~말일, '영수증' = 첫 영수증~마지막 영수증 날짜
 강사비_받는분 = []             # 계좌이체로 강사비를 받는 분 이름. 통장 내역에서 이 이름이 있는 출금은 사진이 없어도 지출로 넣어요. 예: ['홍길동']
@@ -46,7 +46,7 @@ except ImportError:
     '결제오류_문구': "결제오류 날 기록지 특이사항 문구. {새} 자리에 바뀐 선생님 이름이 들어가요",
     '추가_휴일': "공휴일 목록에 없는 쉬는 날. 예: ['2026-06-03']",
     '카드내역_뺄_글자': "카드/통장 내역에서 이 글자가 들어간 줄은 지출로 보지 않아요 (급여·4대보험 등). 예: ['급여', '보험']",
-    '재료비_글자': "이 글자가 들어간 지출은 확인서에 '■ 프로그램 재료비'로 체크해요",
+    '재료비_글자': "(지금은 안 써요) 온라인(쿠팡 등) 구매는 재료비, 가게에서 산 것은 프로그램비로 자동으로 체크해요",
     '수입_금액': "지출내역확인서 1쪽 '수입' 칸 금액",
     '확인서_날짜': "'월' = 확인서 1쪽 날짜를 그달 1일~말일로, '영수증' = 첫 영수증~마지막 영수증 날짜로",
     '강사비_받는분': "강사비를 계좌이체로 받는 분 이름. 통장 내역에서 이 이름이 있는 출금은 영수증 사진이 없어도 지출로 넣어요. 예: ['홍길동']",
@@ -2620,6 +2620,13 @@ def _사진_정보(path, ocr, yr, m):
             tm = re.search(r'(?<!\d)([01]?\d|2[0-3])\s*[:：]\s*([0-5]\d)', 줄[mm.end():])
             가중 = -1 if re.search(r'입\s*차', 줄) else (3 if re.search(r'거\s*래|승\s*인|일\s*시|발\s*행|날\s*짜|출\s*차', 줄) else 1)
             후보.append((가중 + (2 if (d.year == yr and d.month == m) else 0), d, f'{int(tm.group(1)):02d}:{tm.group(2)}' if tm else ''))
+        for mm in re.finditer(r'(?<!\d)(20\d{2})[\s|:\'’]+(1[0-2]|0?[1-9])[\s|:\'’ㅣ]+(3[01]|[12]\d|0?[1-9])(?![\d,.])', 줄):
+            try:
+                d = datetime.date(int(mm.group(1)), int(mm.group(2)), int(mm.group(3)))
+                if abs(d.year - yr) <= 1:
+                    후보.append((2 + (2 if (d.year == yr and d.month == m) else 0), d, ''))
+            except Exception:
+                pass
         for mm in re.finditer(r'(?<!\d)(20\d{2})(1[0-2]|0[1-9])(3[01]|[12]\d|0[1-9])[_\-\s]?(?:([01]\d|2[0-3])([0-5]\d))?', 줄):
             try:
                 d = datetime.date(int(mm.group(1)), int(mm.group(2)), int(mm.group(3)))
@@ -2640,12 +2647,19 @@ def _사진_정보(path, ocr, yr, m):
         vs = _금액들(줄)
         if not vs:
             continue
-        if re.search(_합계말, 줄) and not re.search(r'과\s*세\s*합\s*계|면\s*세|공\s*급|부\s*가|할\s*인|포\s*인\s*트|잔\s*액', 줄):
+        if re.search(r'실\s*제\s*[총종중]|[총종중]\s*결\s*제\s*금', 줄):
+            for v in vs[-1:]:
+                점수[v] = 점수.get(v, 0) + 8
+        elif re.search(_합계말, 줄) and not re.search(r'과\s*세\s*합\s*계|면\s*세|공\s*급|부\s*가|할\s*인|포\s*인\s*트|잔\s*액|거\s*래\s*액', 줄):
             for v in vs[-1:]:
                 점수[v] = 점수.get(v, 0) + 3
         elif re.search(r'원', 줄):
             for v in vs:
                 점수[v] = 점수.get(v, 0) + 1
+    for k_, 줄 in enumerate(줄들[:-1]):
+        if re.search(r'실\s*제\s*[총종중]', 줄) and not _금액들(줄):
+            for v in _금액들(줄들[k_ + 1])[:1]:
+                점수[v] = 점수.get(v, 0) + 8
     공급, 부가 = [], []
     for 줄 in 줄들:
         mm = re.search(r'부\s*가|(?<![가-힣])가\s*세', 줄)
@@ -2835,9 +2849,8 @@ def 기록지_만들기(vrows, is_j, yr, m, files, items, 점검):
         if is_on or is_non_program_expense(prog) or is_instructor_fee(prog) or is_animal_mediated(prog):
             it['비프로그램'] = not is_on
             continue
-        detailed = '-' in prog and prog.split('-', 1)[1].strip() and not prog.startswith('지역사회탐방')
-        if ex_st and not detailed:
-            prog = f"지역사회탐방-{ex_st}"     # ★ 고침: '요리활동-피자'처럼 활동명이 구체적이면 가게 이름으로 덮지 않아요
+        if ex_st:
+            prog = f"지역사회탐방-{ex_st}"     # 원래 프로그램과 같게: 마트·다이소·편의점 영수증은 지역사회탐방-가게
         elif prog:
             prog, _ = resolve_broad_prog(prog, ex['date'], ex['time'], yr, m, entries_after, entries_day, wk_rng_a, wk_rng_d)
         prog = normalize_program_label(prog)
@@ -3104,13 +3117,11 @@ def 확인서_채우기(items, children, active_hr_kids, m, 점검):
 
 
 def _재료비인가(it):
-    """재료비 = 마트·다이소·편의점·쿠팡 같은 물건 구입 / 그 밖(볼링장·식당·입장료·주차 등) = 프로그램비(진행비)"""
-    if it.get('종류') == '온라인':
+    """온라인(쿠팡 등)에서 산 것 = 프로그램 재료비 / 가게에서 산 것(오프라인) = 프로그램비"""
+    if it.get('종류') == '온라인' or it.get('온라인'):
         return True
-    t = re.sub(r'\s+', ' ', f"{it['프로그램']} {it['가게']}").lower()
-    if bool(classify_store_type(t)) or any(k in t for k in 재료비_글자):
-        return True
-    return bool(classify_store_type(str(it.get('글', ''))[:200].lower()))
+    t = f"{it['프로그램']} {it['가게']} {str(it.get('글', ''))[:300]}".lower()
+    return bool(re.search(r'쿠팡|coupang|로켓배송|거래\s*명\s*세|온라인|네이버\s*페이|n페이|11번가|g마켓|옥션|인터파크|smartstore|스마트스토어', t))
 
 
 def 숫자_한글(n):
