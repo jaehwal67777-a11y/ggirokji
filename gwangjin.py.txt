@@ -2823,21 +2823,8 @@ def 지출_모으기(files, m, yr, ocr, 점검):
     for inf in 사진:
         inf['_쓴'] = False
     # 1) 지출 엑셀 줄에 사진 붙이기 (이미 사진 이름이 적혀 있으면 그대로)
-    for it in items:
-        if it.get('사진'):
-            hit = [s for s in 사진 if s['이름'] == os.path.basename(it['사진'])]
-            if hit:
-                it['사진'] = hit[0]['경로']; hit[0]['_쓴'] = True
-                it['글'] = hit[0]['글']; it['종류'] = it.get('종류') or hit[0]['종류']
-            else:
-                it['사진'] = ''
-    for it in items:
-        if it.get('사진'):
-            continue
-        cand = [s for s in 사진 if not s['_쓴'] and s['날짜'] == it['날짜'] and
-                ((_분차(s['시간'], it['시간']) is not None and _분차(s['시간'], it['시간']) <= 5) or (s['금액'] == it['금액'] and (not s['시간'] or not it['시간'])))]
-        if len(cand) == 1:
-            it['사진'] = cand[0]['경로']; cand[0]['_쓴'] = True
+    #    ★ 사진 이름만 믿지 않아요: 날짜·시간·금액·가게를 모두 맞춰 보고 가장 잘 맞는 사진을 붙여요
+    _영수증_짝짓기(items, 사진)
     # 2) 카드 이용내역과 사진: 날짜가 같고 시간이 3분 안이면 같은 결제 (금액은 카드 내역을 믿어요)
     쓴카드 = set()
     for s in 사진:
@@ -2862,8 +2849,13 @@ def 지출_모으기(files, m, yr, ocr, 점검):
             it = dict(c); it.update(사진=s_['경로'], 종류='온라인', 글=s_['글'], 상태='확인필요(쿠팡 거래명세표를 순서대로 짝지었어요)')
             items.append(it); 쓴카드.add(i); s_['_쓴'] = True
     # 3) 카드 내역에 없는(또는 카드 내역을 안 올린) 사진은 사진만으로 지출을 만들어요
+    #    지출 엑셀(지출 확인표)을 올렸으면 그 줄이 정답이라, 어느 줄인지 못 찾은 사진은 새 지출로 만들지 않고 점검표에 알려요
     for s in 사진:
         if s['_쓴']:
+            continue
+        if items and any(it['출처'] == '지출엑셀' for it in items):
+            점검.append(('(지출)', s['날짜'] or None, f"사진 '{s['이름']}' 이(가) 지출 확인표의 어느 줄 영수증인지 못 찾았어요 (금액 {s['금액']:,}원으로 읽힘). 확인표의 [사진] 칸에 이 이름을 적어 주세요"))
+            s['_쓴'] = True
             continue
         상태 = ''
         if not s['금액']:
@@ -2893,8 +2885,130 @@ def 지출_모으기(files, m, yr, ocr, 점검):
     n빼 = sum(1 for it in items if it['빼기'] and it['출처'] == '카드')
     if n빼:
         점검.append(('(지출)', None, f'카드/통장 내역 중 영수증 사진이 없는 출금 {n빼}건은 지출내역확인서에 넣지 않았어요 (지출 확인표에 회색으로 남겨 뒀어요)'))
+    for it in items:
+        if it['출처'] == '지출엑셀' and not it.get('사진') and not it['빼기'] and 사진:
+            it['상태'] = it['상태'] or '확인필요(이 줄의 영수증 사진을 못 찾았어요)'
     items.sort(key=lambda x: (x['날짜'] or '9999', x['시간'] or '99'))
     return items
+
+
+def _날차(a, b):
+    try:
+        return abs((datetime.date.fromisoformat(a) - datetime.date.fromisoformat(b)).days)
+    except Exception:
+        return None
+
+
+def _짝점수(it, s):
+    """지출 줄과 영수증 사진이 같은 결제인지 점수 (None = 절대 아님)"""
+    온라인 = s['종류'] == '온라인' or bool(re.search(r'쿠팡|coupang|온라인|네이버', f"{it['가게']} {it['프로그램']}", re.I))
+    sc = 0
+    dd = _날차(it['날짜'], s['날짜']) if it['날짜'] and s['날짜'] else None
+    if dd is not None:
+        if dd == 0:
+            sc += 5
+        elif 온라인 and dd <= 7:
+            sc += 1
+        elif s['금액'] and s['금액'] == it['금액'] and (dd % 30 in (0, 1, 29) or dd >= 25):
+            sc -= 2          # 날짜 숫자 하나를 잘못 읽은 경우(11월→1월 등): 금액이 딱 같을 때만
+        else:
+            return None
+    t = _분차(it['시간'], s['시간'])
+    if t is not None:
+        if t <= 5:
+            sc += 4
+        elif t <= 30:
+            sc += 2
+        elif t > 90:
+            sc -= 1          # 사진 시간 글자는 잘못 읽히는 일이 많아서 빼지는 않아요
+    if s['금액'] and it['금액']:
+        if s['금액'] == it['금액']:
+            sc += 5
+        elif abs(s['금액'] * 1.1 - it['금액']) <= 2 or abs(s['금액'] + round(it['금액'] / 11) - it['금액']) <= 1:
+            sc += 4          # 공급가(부가세 빼기 전)를 읽은 경우
+        else:
+            sc -= 2
+    가게 = it['가게'] or it['프로그램']
+    if 가게 and (s['가게'] or s['글']):
+        if _같은말(가게, f"{s['가게']} {s['글'][:300]}") or (re.search(r'쿠팡|coupang', 가게, re.I) and s['종류'] == '온라인'):
+            sc += 3
+    if it.get('사진') and os.path.basename(str(it['사진'])) == s['이름']:
+        sc += 3
+    return sc
+
+
+def _영수증_짝짓기(items, 사진):
+    줄 = [it for it in items if not it.get('빼기')]
+    for it in items:
+        it['_원래사진'] = it.get('사진') or ''
+        it['사진'] = ''
+    for 문턱 in (8, 6):       # 먼저 확실한 짝(날짜+금액/시간), 다음에 덜 확실한 짝
+        쌍 = []
+        for i, it in enumerate(줄):
+            if it['사진']:
+                continue
+            for j, s in enumerate(사진):
+                if s['_쓴']:
+                    continue
+                sc = _짝점수(it, s)
+                if sc is not None and sc >= 문턱:
+                    쌍.append((sc, i, j))
+        for sc, i, j in sorted(쌍, key=lambda x: -x[0]):
+            it, s = 줄[i], 사진[j]
+            if it['사진'] or s['_쓴']:
+                continue
+            # 같은 점수의 다른 후보가 있으면(금액·날짜가 똑같은 영수증 두 장) 가게까지 맞는 쪽만
+            경쟁 = [x for x in 쌍 if x[0] == sc and (x[1] == i) != (x[2] == j) and not 줄[x[1]]['사진'] and not 사진[x[2]]['_쓴']]
+            if 경쟁 and 문턱 == 6:
+                continue
+            it['사진'] = s['경로']; s['_쓴'] = True
+            it['글'] = s['글']; it['종류'] = it.get('종류') or s['종류']
+            if not it['가게']:
+                it['가게'] = s['가게']
+    # 날짜를 못 읽은 사진: 금액(또는 부가세 빼기 전 금액)이 같은 줄이 딱 하나면 그 줄
+    def 금액같음(a, b):
+        return a == b or abs(a * 1.1 - b) <= 2
+    for s in 사진:
+        if s['_쓴'] or s['날짜'] or not s['금액']:
+            continue
+        c = [it for it in 줄 if not it['사진'] and 금액같음(s['금액'], it['금액'])]
+        if len(c) == 1:
+            c[0]['사진'] = s['경로']; s['_쓴'] = True; c[0]['글'] = s['글']; c[0]['종류'] = c[0].get('종류') or s['종류']
+    # 글자를 못 읽은 사진: PDF 앞뒤 쪽 영수증의 날짜·시간 사이에 있는 줄이 딱 하나면 그 줄
+    def 쪽(s):
+        mm = re.match(r'(.*?)[_ ](\d+)(쪽)?\.(jpe?g|png)$', s['이름'], re.I)
+        return (mm.group(1), int(mm.group(2))) if mm else (None, None)
+    짝 = {s['경로']: it for it in 줄 for s in 사진 if it['사진'] == s['경로']}
+    for _ in range(2):
+        for s in 사진:
+            if s['_쓴']:
+                continue
+            묶음, n = 쪽(s)
+            if 묶음 is None:
+                continue
+            같은 = sorted([(쪽(x)[1], x) for x in 사진 if 쪽(x)[0] == 묶음 and x['경로'] in 짝], key=lambda y: y[0])
+            앞 = [짝[x['경로']] for k, x in 같은 if k < n][-1:]
+            뒤 = [짝[x['경로']] for k, x in 같은 if k > n][:1]
+            if not 앞 or not 뒤:
+                continue
+            lo = (앞[0]['날짜'] or '', 앞[0]['시간'] or '00:00'); hi = (뒤[0]['날짜'] or '9999', 뒤[0]['시간'] or '99:99')
+            c = [it for it in 줄 if not it['사진'] and it['날짜'] and lo <= (it['날짜'], it['시간'] or '00:00') <= hi]
+            if len(c) == 1:
+                c[0]['사진'] = s['경로']; s['_쓴'] = True; c[0]['글'] = s['글']; c[0]['종류'] = c[0].get('종류') or s['종류']
+                짝[s['경로']] = c[0]
+    # 날짜만 읽힌 사진: 그날 사진을 못 찾은 줄이 딱 하나면 그 줄
+    for s in 사진:
+        if s['_쓴'] or not s['날짜']:
+            continue
+        c = [it for it in 줄 if not it['사진'] and it['날짜'] == s['날짜']]
+        if len(c) == 1 and len([x for x in 사진 if not x['_쓴'] and x['날짜'] == s['날짜']]) == 1:
+            c[0]['사진'] = s['경로']; s['_쓴'] = True; c[0]['글'] = s['글']; c[0]['종류'] = c[0].get('종류') or s['종류']
+    # 원래 적힌 사진 이름이 있는데 아무것도 못 찾았으면 그 이름이라도 써요
+    for it in 줄:
+        if not it['사진'] and it['_원래사진']:
+            hit = [s for s in 사진 if s['이름'] == os.path.basename(it['_원래사진']) and not s['_쓴']]
+            if hit:
+                it['사진'] = hit[0]['경로']; hit[0]['_쓴'] = True; it['글'] = hit[0]['글']
 
 
 # ==================== 한 달 기록지 만들기 (v7 파이프라인을 옮김 + 고침) ====================
@@ -3447,6 +3561,11 @@ def _재료비인가(it):
 
 
 def 숫자_한글(n):
+    """12100 → 일만이천백, 117650 → 일십일만칠천육백오십, 8000 → 팔천 (만 단위부터는 '일'을 붙이고, 만 아래는 천·백·십)"""
+    return _숫자_한글(n)
+
+
+def _숫자_한글(n):
     n = int(round(n))
     if n == 0:
         return '영'
@@ -3459,7 +3578,7 @@ def 숫자_한글(n):
             for i in range(3, -1, -1):
                 dg = (g // (10 ** i)) % 10
                 if dg:
-                    s += ('' if (dg == 1 and i > 0) else su[dg]) + 자[i]
+                    s += ('' if (dg == 1 and i > 0 and gi == 0) else su[dg]) + 자[i]
             out.append(s + 큰[gi])
         gi += 1
     return ''.join(reversed(out))
@@ -3552,7 +3671,7 @@ def 확인서_만들기(out_path, yr, m, items):
     sec1 = ET.fromstring(b['page1_xml'].encode('utf-8'))
     sec2 = ET.fromstring(b['page2_xml'].encode('utf-8'))
     pic_tpl = next(sec2.iter(_HP + 'pic'))
-    쓸 = [it for it in items if not it['빼기']]
+    쓸 = sorted([it for it in items if not it['빼기']], key=lambda x: (x['날짜'] or '9999', x['시간'] or '99:99'))
     tot = sum(it['금액'] for it in 쓸)
     if 확인서_날짜 == '영수증' and any(it['날짜'] for it in 쓸):
         ds = sorted(it['날짜'] for it in 쓸 if it['날짜'])
