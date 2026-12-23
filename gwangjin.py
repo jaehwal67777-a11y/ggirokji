@@ -34,10 +34,11 @@ except ImportError:
 재료비_글자 = ['재료', '식자재', '쿠팡', 'coupang', '로켓배송', '구매', '구입', '물품', '간식']   # 마트·다이소·편의점은 가게 이름으로 따로 알아봐요
 수입_금액 = 0                  # 확인서 1쪽 '수입' 칸
 확인서_날짜 = '월'             # '월' = 그달 1일~말일, '영수증' = 첫 영수증~마지막 영수증 날짜
-사진_순서로_짝짓기 = False      # True = 짝을 못 찾은 사진이 남은 영수증 수와 같으면 순서대로 붙여요(확인필요 표시)
+강사비_받는분 = []             # 계좌이체로 강사비를 받는 분 이름. 통장 내역에서 이 이름이 있는 출금은 사진이 없어도 지출로 넣어요. 예: ['홍길동']
+외부강사_수업 = []             # 외부강사 수업 시간표. 예: [{'이름': '창의미술-종이접기(외부강사)', '요일': '월', '시작': 16, '끝': 17}]
 
 설정_이름들 = ['처리할_월', '외부강사는_내부', '결제오류_인력바꾸기', '결제오류_문구', '추가_휴일', '카드내역_뺄_글자',
-            '재료비_글자', '수입_금액', '확인서_날짜', '사진_순서로_짝짓기']
+            '재료비_글자', '수입_금액', '확인서_날짜', '강사비_받는분', '외부강사_수업']
 설정_설명 = {
     '처리할_월': "만들 달. 0이면 결제내역에서 가장 마지막 달을 만들어요. 예: 11",
     '외부강사는_내부': "True = '(외부강사)' 수업은 내부 시간으로 세요. False = 예전처럼 외부로 세요",
@@ -48,7 +49,8 @@ except ImportError:
     '재료비_글자': "이 글자가 들어간 지출은 확인서에 '■ 프로그램 재료비'로 체크해요",
     '수입_금액': "지출내역확인서 1쪽 '수입' 칸 금액",
     '확인서_날짜': "'월' = 확인서 1쪽 날짜를 그달 1일~말일로, '영수증' = 첫 영수증~마지막 영수증 날짜로",
-    '사진_순서로_짝짓기': "True = 짝을 못 찾은 사진 수와 남은 영수증 수가 같으면 순서대로 붙여요 (확인필요로 표시)",
+    '강사비_받는분': "강사비를 계좌이체로 받는 분 이름. 통장 내역에서 이 이름이 있는 출금은 영수증 사진이 없어도 지출로 넣어요. 예: ['홍길동']",
+    '외부강사_수업': "외부강사 수업 시간. 홈페이지의 [외부강사 수업 시간] 칸에서 넣으면 이 줄이 생겨요. 시간표 엑셀의 외부강사 칸 대신 이 시간을 써요",
 }
 
 
@@ -2577,121 +2579,182 @@ def _jpeg크기(b):
     return 0, 0
 
 
+def _숫자정리(s):
+    s = re.sub(r'(?<=\d)[Oo](?=[\d,.\s]*\d|\s*원)', '0', s)
+    s = re.sub(r'(?<=\d)[Oo]', '0', s)
+    return s
+
+
+def _금액들(줄):
+    out = []
+    for mm in re.finditer(r'(?<![\d])(\d{1,3}(?:\s?[,.]\s?\d{3})+|\d{3,7})(?![\d])', 줄):
+        v = int(re.sub(r'[\s,.]', '', mm.group(1)))
+        if 100 <= v <= 5000000:
+            out.append(v)
+    return out
+
+
+_합계말 = r'총\s*합\s*계|판\s*매\s*합\s*계|결\s*제\s*금\s*액|승\s*인\s*금\s*액|정\s*산\s*금\s*액|총\s*결\s*제|받\s*을\s*금\s*액|청\s*구\s*금\s*액|주\s*차\s*요\s*금|합\s*계|총\s*액|카드\s*/?\s*간편결제|신용카드|체크카드'
+
+
 def _사진_정보(path, ocr, yr, m):
-    """사진 파일 이름 + 글자 인식 결과에서 날짜·시간·금액·글자를 뽑아요"""
+    """영수증 사진 글자에서 날짜·시간·금액·가게를 뽑아요. 금액은 '합계' 줄과 '공급가+부가세'로 맞춰 봐요"""
     fn = os.path.basename(path)
     st = os.path.splitext(fn)[0]
-    글 = (ocr or '')
-    info = dict(경로=path, 이름=fn, 날짜=set(), 시간=set(), 금액=set(), 큰금액=set(), 글=글)
-    def 날짜추가(y, mo, d):
-        try:
-            y = int(y); y = y + 2000 if y < 100 else y
-            info['날짜'].add(datetime.date(y, int(mo), int(d)).isoformat())
-        except Exception:
-            pass
-    for src in (st, 글):
-        for mm in re.finditer(r'(?<!\d)(20\d{2}|\d{2})\s*[-/.년]\s*(1[0-2]|0?[1-9])\s*[-/.월]\s*(3[01]|[12]\d|0?[1-9])(?!\d)', src):
-            날짜추가(*mm.groups())
-        for mm in re.finditer(r'(?<!\d)(20\d{2})(1[0-2]|0[1-9])(3[01]|[12]\d|0[1-9])(?!\d)', src):
-            날짜추가(*mm.groups())
-        for mm in re.finditer(r'(?<!\d)([01]?\d|2[0-3])\s*[:시]\s*([0-5]\d)', src):
-            info['시간'].add(f'{int(mm.group(1)):02d}:{mm.group(2)}')
-    mm = re.search(r'(?<!\d)20\d{6}[_\-\s]([01]\d|2[0-3])([0-5]\d)', st)
-    if mm:
-        info['시간'].add(f'{mm.group(1)}:{mm.group(2)}')
-    for mm in re.finditer(r'(?<!\d)(\d{1,3}(?:[,.]\d{3})+|\d{3,7})\s*원', st + ' ' + 글):
-        info['금액'].add(int(re.sub(r'[,.]', '', mm.group(1))))
-    for mm in re.finditer(r'(?<![\d,.])(\d{1,3}(?:,\d{3})+)(?![\d,])', 글):
-        info['금액'].add(int(mm.group(1).replace(',', '')))
-    for 줄 in 글.splitlines():
-        if re.search(r'합\s*계|총\s*액|결제\s*금액|승인\s*금액|받을\s*금액|청구\s*금액|카드|신용|판매\s*총액|총\s*금액', 줄):
-            for mm in re.finditer(r'(\d{1,3}(?:[,.]\d{3})+|\d{3,7})', 줄):
-                info['큰금액'].add(int(re.sub(r'[,.]', '', mm.group(1))))
-    info['금액'] = {a for a in info['금액'] if 100 <= a <= 5000000}
-    info['큰금액'] = {a for a in info['큰금액'] if 100 <= a <= 5000000}
-    info['토큰'] = {t for t in re.split(r'[\s\-_.,()\[\]{}/~:]+', (st + ' ' + 글).lower()) if len(t) >= 2 and not t.isdigit()}
+    글 = _숫자정리(ocr or '')
+    줄들 = [re.sub(r'[ \t]+', ' ', x).strip() for x in 글.splitlines() if x.strip()]
+    info = dict(경로=path, 이름=fn, 날짜='', 시간='', 금액=0, 금액확실=False, 가게='', 종류='', 글=글)
+    # 날짜·시간
+    후보 = []
+    for i, 줄 in enumerate(줄들 + [st]):
+        for mm in re.finditer(r'(?<!\d)(20\d{2}|\d{2})\s*[-/.년~]\s*(1[0-2]|0?[1-9])\s*[-/.월~]\s*(3[01]|[12]\d|0?[1-9])(?!\d)', 줄):
+            y = int(mm.group(1)); y = y + 2000 if y < 100 else y
+            if abs(y - yr) > 1:
+                continue          # 2006 처럼 잘못 읽은 해는 버려요
+            try:
+                d = datetime.date(y, int(mm.group(2)), int(mm.group(3)))
+            except Exception:
+                continue
+            tm = re.search(r'(?<!\d)([01]?\d|2[0-3])\s*[:：]\s*([0-5]\d)', 줄[mm.end():])
+            가중 = -1 if re.search(r'입\s*차', 줄) else (3 if re.search(r'거\s*래|승\s*인|일\s*시|발\s*행|날\s*짜|출\s*차', 줄) else 1)
+            후보.append((가중 + (2 if (d.year == yr and d.month == m) else 0), d, f'{int(tm.group(1)):02d}:{tm.group(2)}' if tm else ''))
+        for mm in re.finditer(r'(?<!\d)(20\d{2})(1[0-2]|0[1-9])(3[01]|[12]\d|0[1-9])[_\-\s]?(?:([01]\d|2[0-3])([0-5]\d))?', 줄):
+            try:
+                d = datetime.date(int(mm.group(1)), int(mm.group(2)), int(mm.group(3)))
+                if abs(d.year - yr) <= 1:
+                    후보.append((1, d, f'{mm.group(4)}:{mm.group(5)}' if mm.group(4) else ''))
+            except Exception:
+                pass
+    if 후보:
+        후보.sort(key=lambda x: (-x[0], 0 if x[2] else 1))
+        info['날짜'] = 후보[0][1].isoformat()
+        info['시간'] = next((c[2] for c in 후보 if c[1] == 후보[0][1] and c[2]), '')
+    # 금액: 합계 줄 + 공급가/부가세 맞춤
+    점수 = {}
+    for 줄 in 줄들:
+        vs = _금액들(re.sub(r'\d{3,4}-\d{2}-\d{4,5}|\d{4}-\d{4}-\d{4}|\d{2,4}-\d{3,4}-\d{4}', ' ', 줄))
+        if not vs:
+            continue
+        if re.search(_합계말, 줄) and not re.search(r'과\s*세\s*합\s*계|면\s*세|공\s*급|부\s*가|할\s*인|포\s*인\s*트|잔\s*액', 줄):
+            for v in vs[-1:]:
+                점수[v] = 점수.get(v, 0) + 3
+        elif re.search(r'원', 줄):
+            for v in vs:
+                점수[v] = 점수.get(v, 0) + 1
+    공급 = [v for 줄 in 줄들 if re.search(r'공\s*급|거\s*래\s*금\s*액|과\s*세\s*(매\s*출|합\s*계)|금\s*액\s*:', 줄) for v in _금액들(줄)]
+    부가 = [v for 줄 in 줄들 if re.search(r'부\s*가', 줄) for v in _금액들(줄)]
+    for a in 공급:
+        for b in 부가:
+            if abs(a / 10 - b) <= 2 and a + b >= 100:
+                점수[a + b] = 점수.get(a + b, 0) + 5
+    if 점수:
+        best = sorted(점수.items(), key=lambda x: (-x[1], -x[0]))[0]
+        info['금액'] = best[0]
+        info['금액확실'] = best[1] >= 5
+    # 가게
+    for 줄 in 줄들:
+        mm = re.search(r'(?:상\s*호|가\s*맹\s*점\s*명?|사\s*업\s*장\s*명|주\s*차\s*장\s*명|매\s*장\s*명)\s*[:：]?\s*(.+)', 줄)
+        if mm and re.search(r'[가-힣]{2,}', mm.group(1)):
+            info['가게'] = re.split(r'\s{2,}|대표|TEL|Tel|전화', mm.group(1))[0].strip(' :()'); break
+    if not info['가게']:
+        for 줄 in 줄들[:6]:
+            if re.search(r'[가-힣]{2,}', 줄) and not re.search(r'매출|전표|영수증|승인|카드|거래명세', 줄):
+                info['가게'] = re.sub(r'["“”(주)]', '', 줄).strip()[:20]; break
+    low = 글.lower()
+    if 'coupang' in low or '쿠팡' in 글 or '거래명세' in 글:
+        info['종류'] = '온라인'; info['가게'] = info['가게'] if '쿠팡' in info['가게'] else '쿠팡'
+    elif re.search(r'주\s*차', 글):
+        info['종류'] = '주차'
     return info
 
 
-def 사진_짝짓기(items, 사진들, ocr, yr, m, 점검):
-    """사진마다 맞는 영수증(금액·날짜·시간·가게 이름)을 찾아 붙여요. 짝 없는 사진은 새 지출로 올려요"""
-    정보 = [_사진_정보(p, ocr.get(os.path.basename(p), ''), yr, m) for p in 사진들]
-    후보 = []
-    for pi, inf in enumerate(정보):
-        for ii, it in enumerate(items):
-            if it.get('사진') and os.path.basename(it['사진']) != inf['이름']:
-                continue
-            if it.get('사진') and os.path.basename(it['사진']) == inf['이름']:
-                후보.append((1000, pi, ii)); continue
-            sc = 0
-            if it['금액'] in inf['큰금액']:
-                sc += 12
-            elif it['금액'] in inf['금액']:
-                sc += 9
-            if it['날짜'] and it['날짜'] in inf['날짜']:
-                sc += 5
-            elif it['날짜'] and inf['날짜']:
-                try:
-                    dd = min(abs((datetime.date.fromisoformat(it['날짜']) - datetime.date.fromisoformat(x)).days) for x in inf['날짜'])
-                    sc += 2 if dd <= 1 else -4
-                except Exception:
-                    pass
-            if it['시간'] and inf['시간']:
-                tm = lambda s: int(s[:2]) * 60 + int(s[3:5])
-                if min(abs(tm(it['시간']) - tm(x)) for x in inf['시간']) <= 20:
-                    sc += 3
-            가 = {t for t in re.split(r'[\s\-_.,()\[\]{}/~:]+', (it.get('가게', '') + ' ' + it.get('프로그램', '')).lower()) if len(t) >= 2}
-            if 가 & inf['토큰']:
-                sc += 3
-            if sc >= 9 or (sc >= 7 and it['금액'] in inf['금액'] | inf['큰금액']):
-                후보.append((sc, pi, ii))
-    후보.sort(reverse=True)
-    쓴사진, 쓴항목 = set(), set()
-    for sc, pi, ii in 후보:
-        if pi in 쓴사진 or ii in 쓴항목:
-            continue
-        items[ii]['사진'] = 정보[pi]['경로']
-        items[ii]['사진점수'] = sc
-        쓴사진.add(pi); 쓴항목.add(ii)
-    남은사진 = [i for i in range(len(정보)) if i not in 쓴사진]
-    남은항목 = [i for i, it in enumerate(items) if not it.get('사진') and not it['빼기']]
-    if 사진_순서로_짝짓기 and 남은사진 and len(남은사진) == len(남은항목):
-        for pi, ii in zip(남은사진, sorted(남은항목, key=lambda i: (items[i]['날짜'], items[i]['시간']))):
-            items[ii]['사진'] = 정보[pi]['경로']; items[ii]['상태'] = '확인필요(사진 순서로 붙임)'
-        남은사진 = []
-    새 = 0
-    for pi in 남은사진:
-        inf = 정보[pi]
-        amt = max(inf['큰금액'] or inf['금액'] or {0})
-        d = sorted(x for x in inf['날짜'] if x.startswith(f'{yr}-{m:02d}'))
-        if not amt:
-            점검.append(('(지출)', None, f'사진 "{inf["이름"]}"에서 금액을 못 읽었어요. 지출 확인표에 직접 적어 주세요'))
-            continue
-        items.append(dict(출처='사진', 날짜=d[0] if d else '', 시간=sorted(inf['시간'])[0] if inf['시간'] else '', raw_t='', 금액=amt,
-                          프로그램='', 참여자='', 가게='', 사진=inf['경로'], 결제방법='카드결제', 빼기=False, 기록지제외=not d,
-                          상태='확인필요(카드내역에 없는 영수증 사진)' + ('' if d else ' · 날짜 못 읽음')))
-        새 += 1
-    return 새
+def _분차(a, b):
+    if not a or not b:
+        return None
+    return abs((int(a[:2]) * 60 + int(a[3:5])) - (int(b[:2]) * 60 + int(b[3:5])))
 
 
 def 지출_모으기(files, m, yr, ocr, 점검):
+    """영수증 사진이 기본이에요. 카드 이용내역이 있으면 날짜+시간으로 맞춰 금액을 확인하고, 사진 없는 출금(급여 등)은 넣지 않아요"""
     items = []
     for p in files['지출엑셀']:
         items += 지출엑셀_읽기(p, m, yr)
+    카드 = []
     for p in files['카드내역']:
-        for it in 카드내역_읽기(p, m, yr, 점검):
-            같은 = [x for x in items if x['출처'] == '지출엑셀' and x['금액'] == it['금액'] and (x['날짜'] == it['날짜'] or not x['날짜'])]
-            if 같은:
-                for x in 같은[:1]:
-                    x['가게'] = x['가게'] or it['가게']
-                    x['시간'] = x['시간'] or it['시간']
-                    x['날짜'] = x['날짜'] or it['날짜']
-                continue
-            items.append(it)
-    if files['사진']:
-        새 = 사진_짝짓기(items, files['사진'], ocr, yr, m, 점검)
-        if 새:
-            점검.append(('(지출)', None, f'카드내역·지출 엑셀에 없는 영수증 사진 {새}장을 지출로 올렸어요. 지출 확인표에서 확인해 주세요'))
+        카드 += 카드내역_읽기(p, m, yr, 점검)
+    사진 = [_사진_정보(p, ocr.get(os.path.basename(p), ''), yr, m) for p in files['사진']]
+    for inf in 사진:
+        inf['_쓴'] = False
+    # 1) 지출 엑셀 줄에 사진 붙이기 (이미 사진 이름이 적혀 있으면 그대로)
+    for it in items:
+        if it.get('사진'):
+            hit = [s for s in 사진 if s['이름'] == os.path.basename(it['사진'])]
+            if hit:
+                it['사진'] = hit[0]['경로']; hit[0]['_쓴'] = True
+            else:
+                it['사진'] = ''
+    for it in items:
+        if it.get('사진'):
+            continue
+        cand = [s for s in 사진 if not s['_쓴'] and s['날짜'] == it['날짜'] and
+                ((_분차(s['시간'], it['시간']) is not None and _분차(s['시간'], it['시간']) <= 5) or (s['금액'] == it['금액'] and (not s['시간'] or not it['시간'])))]
+        if len(cand) == 1:
+            it['사진'] = cand[0]['경로']; cand[0]['_쓴'] = True
+    # 2) 카드 이용내역과 사진: 날짜가 같고 시간이 3분 안이면 같은 결제 (금액은 카드 내역을 믿어요)
+    쓴카드 = set()
+    for s in 사진:
+        if s['_쓴']:
+            continue
+        cand = [(i, c) for i, c in enumerate(카드) if i not in 쓴카드 and c['날짜'] == s['날짜']]
+        pick = [x for x in cand if _분차(x[1]['시간'], s['시간']) is not None and _분차(x[1]['시간'], s['시간']) <= 3]
+        if not pick and s['금액']:
+            pick = [x for x in cand if x[1]['금액'] == s['금액'] and (_분차(x[1]['시간'], s['시간']) is None or _분차(x[1]['시간'], s['시간']) <= 30)]
+        if not pick and s['종류'] == '온라인':
+            pick = [x for x in cand if re.search(r'쿠팡|coupang', x[1]['가게'], re.I)]
+        if len(pick) == 1:
+            i, c = pick[0]
+            it = dict(c); it['사진'] = s['경로']; it['가게'] = c['가게'] or s['가게']; it['종류'] = s['종류']; it['글'] = s['글']
+            if s['금액'] and s['금액'] != c['금액']:
+                it['상태'] = ''      # 사진 금액을 잘못 읽어도 카드 내역 금액으로 써요
+            items.append(it); 쓴카드.add(i); s['_쓴'] = True
+    남온 = [s for s in 사진 if not s['_쓴'] and s['종류'] == '온라인']
+    남쿠 = [(i, c) for i, c in enumerate(카드) if i not in 쓴카드 and re.search(r'쿠팡|coupang', c['가게'], re.I)]
+    if 남온 and len(남온) == len(남쿠):
+        for s_, (i, c) in zip(sorted(남온, key=lambda x: (x['날짜'] or '', x['이름'])), sorted(남쿠, key=lambda x: (x[1]['날짜'], x[1]['시간']))):
+            it = dict(c); it.update(사진=s_['경로'], 종류='온라인', 글=s_['글'], 상태='확인필요(쿠팡 거래명세표를 순서대로 짝지었어요)')
+            items.append(it); 쓴카드.add(i); s_['_쓴'] = True
+    # 3) 카드 내역에 없는(또는 카드 내역을 안 올린) 사진은 사진만으로 지출을 만들어요
+    for s in 사진:
+        if s['_쓴']:
+            continue
+        상태 = ''
+        if not s['금액']:
+            상태 = '확인필요(금액을 못 읽었어요)'
+        elif not s['금액확실'] and not 카드:
+            상태 = '확인필요(금액 한 번 확인)'
+        if not s['날짜']:
+            상태 = (상태 + ' · ' if 상태 else '확인필요(') + '날짜를 못 읽었어요' + ('' if 상태 else ')')
+        if 카드 and s['날짜']:
+            상태 = 상태 or '확인필요(카드 이용내역에 없는 영수증)'
+        items.append(dict(출처='사진', 날짜=s['날짜'], 시간=s['시간'], raw_t=s['시간'], 금액=s['금액'], 프로그램='', 참여자='',
+                          가게=s['가게'], 사진=s['경로'], 결제방법='카드결제', 빼기=False, 기록지제외=not (s['날짜'] and s['시간']),
+                          상태=상태, 종류=s['종류'], 글=s['글']))
+        s['_쓴'] = True
+    # 4) 사진 없는 카드/통장 출금: 사진을 올렸다면 넣지 않아요 (급여·보험·개인 이름 이체 등). 강사비 받는 분은 넣어요
+    for i, c in enumerate(카드):
+        if i in 쓴카드:
+            continue
+        강사 = any(n and n in c['가게'] for n in 강사비_받는분)
+        if 강사:
+            c.update(프로그램=c['프로그램'] or '강사비', 결제방법='계좌이체', 기록지제외=True, 상태='강사비(계좌이체)')
+        elif any(x['날짜'] for x in 사진) or (items and not 사진):
+            c.update(빼기=True, 상태='사진 없는 출금이라 뺐어요 (지출이 맞으면 [빼기] 칸의 X를 지우세요)')
+        elif 사진:
+            c.update(상태='확인필요(영수증 사진 글자를 못 읽어서 카드 내역으로 넣었어요. 급여 같은 줄은 [빼기]에 X)')
+        items.append(c)
+    n빼 = sum(1 for it in items if it['빼기'] and it['출처'] == '카드')
+    if n빼:
+        점검.append(('(지출)', None, f'카드/통장 내역 중 영수증 사진이 없는 출금 {n빼}건은 지출내역확인서에 넣지 않았어요 (지출 확인표에 회색으로 남겨 뒀어요)'))
     items.sort(key=lambda x: (x['날짜'] or '9999', x['시간'] or '99'))
     return items
 
@@ -2772,6 +2835,39 @@ def 기록지_만들기(vrows, is_j, yr, m, files, items, 점검):
     print(f"[{m}월] 영수증 {len(items)}건 중 기록지 활동명에 반영 {len(rcpt_rows)}건")
     st_ov, sat_ov, child_ov, sat_child_ov = assign_receipts_by_participants_and_staff(
         vrows, kw, yr, m, rcpt_rows, h_sched_a, h_sched_d, wk_rng_a, wk_rng_d)
+    if 외부강사_수업:                     # ★ 홈페이지에서 정한 외부강사 시간: 시간표 엑셀의 외부강사 칸 대신 이 시간을 써요
+        for hs_ in (h_sched_a, h_sched_d):
+            for k_ in [k_ for k_, v_ in hs_.items() if re.search(r'외부강사|전문강사', str(v_))]:
+                del hs_[k_]
+        요일표 = ['월', '화', '수', '목', '금', '토', '일']
+        n_수업 = 0
+        for c_ in 외부강사_수업:
+            이름 = str(c_.get('이름', '')).strip()
+            if not 이름:
+                continue
+            if '강사' not in 이름:
+                이름 += '(외부강사)'
+            날들 = []
+            for dd in range(1, calendar.monthrange(yr, m)[1] + 1):
+                dt_ = datetime.date(yr, m, dd)
+                if dd in get_korean_holidays(yr, m):
+                    continue
+                if c_.get('날짜'):
+                    p_ = [int(x) for x in re.findall(r'\d+', str(c_['날짜']))]
+                    if len(p_) >= 2 and (p_[-2], p_[-1]) == (m, dd) and (len(p_) < 3 or p_[0] == yr):
+                        날들.append(dd)
+                elif c_.get('요일') and 요일표[dt_.weekday()] in str(c_['요일']):
+                    날들.append(dd)
+            a_, b_ = float(c_.get('시작', 0)), float(c_.get('끝', 0))
+            사람만 = set(c_.get('이용자') or [])
+            for dd in 날들:
+                for hr in range(int(a_), int(math.ceil(b_))):
+                    for kid in active_hr_kids.get((dd, hr), set()):
+                        if 사람만 and kid not in 사람만:
+                            continue
+                        child_ov.setdefault((dd, hr, kid), 이름)
+                        n_수업 += 1
+        print(f'외부강사 수업 {len(외부강사_수업)}개를 홈페이지에서 정한 시간으로 넣었어요 ({n_수업}칸)')
 
     from collections import Counter
     pmap = {}
@@ -2811,9 +2907,6 @@ def 기록지_만들기(vrows, is_j, yr, m, files, items, 점검):
             all_staff = []
             day_act_rows = sorted(act_d.get(d, []), key=lambda r: (parse_dt(r.get('시작시간(월/일/분)', '')) or (99, 99, 99, 99))[2:4])
             day_song_rows = sorted(song_d.get(d, []), key=lambda x: (x['h'], x['mn']))
-            for x in day_song_rows:
-                if x['staff'] and x['staff'] not in all_staff:
-                    all_staff.append(x['staff'])      # ★ 고침: 송영만 한 대체인력도 상단 대체인력 칸에
             if day_act_rows:
                 rem_songs = list(day_song_rows)
                 prev_act_end = None
@@ -2940,7 +3033,15 @@ def 확인서_채우기(items, children, active_hr_kids, m, 점검):
             continue
         d = int(it['날짜'][8:10]) if it['날짜'][5:7] == f'{m:02d}' else None
         활동 = it.get('기록지활동') or (normalize_program_label(it['프로그램']) if it['프로그램'] else '')
-        if it.get('온라인') or it.get('비프로그램'):
+        if (it.get('온라인') or it.get('종류') == '온라인') and not it['참여자'] and d:
+            다음 = sorted((dd, s) for dd, ss in by_day.items() if d <= dd <= d + 10 for s in ss if re.search(r'요리|나눔|핑거|쿠킹|베이킹', s[2]))
+            if 다음:
+                d0, s0 = 다음[0]
+                it['확인서활동'] = it['프로그램'] or s0[2]
+                it['참여자'] = ', '.join(sorted({s[3] for s in by_day[d0] if s[2] == s0[2]}))
+                it['상태'] = it['상태'] or f'확인필요(온라인 구매 → {m}/{d0} {s0[2]} 재료로 넣었어요)'
+                continue
+        if it.get('온라인') or it.get('비프로그램') or it.get('종류') == '온라인':
             it['확인서활동'] = 활동 or it['가게']
             it['상태'] = it['상태'] or ('온라인/사전구매' if it.get('온라인') else '공통/비프로그램')
             continue
@@ -2964,12 +3065,17 @@ def 확인서_채우기(items, children, active_hr_kids, m, 점검):
         맞음 = [s for s in cand if same(s[2])] or [s for s in segs if same(s[2])]
         if 맞음:
             사람 = sorted({s[3] for s in 맞음}); 이름 = 맞음[0][2]; 상태 = '정상매칭'
+        elif cand and 활동:
+            사람 = sorted({s[3] for s in cand}); 이름 = 활동
+            상태 = '확인필요(그 시간 기록지 활동과 영수증 가게가 달라요)'
         elif cand:
             from collections import Counter
             cnt = Counter(s[2] for s in cand)
             이름 = cnt.most_common(1)[0][0]
             사람 = sorted({s[3] for s in cand if s[2] == 이름})
             상태 = '정상매칭(시간)' if len(cnt) == 1 else '확인필요(그 시간 활동이 여러 개)'
+            if is_fixed_prog(이름) or '강사' in 이름:
+                상태 = '확인필요(강사 수업 시간의 영수증이에요. 활동명 확인)'
         else:
             사람 = sorted(active_hr_kids.get((d, t // 60), set())) if (d and t is not None) else []
             이름 = 활동 or it['가게']
@@ -2984,8 +3090,13 @@ def 확인서_채우기(items, children, active_hr_kids, m, 점검):
 
 
 def _재료비인가(it):
-    t = re.sub(r'\s+', ' ', f"{it.get('확인서활동', '')} {it['프로그램']} {it['가게']}").lower()
-    return bool(classify_store_type(t)) or any(k in t for k in 재료비_글자)
+    """재료비 = 마트·다이소·편의점·쿠팡 같은 물건 구입 / 그 밖(볼링장·식당·입장료·주차 등) = 프로그램비(진행비)"""
+    if it.get('종류') == '온라인':
+        return True
+    t = re.sub(r'\s+', ' ', f"{it['프로그램']} {it['가게']}").lower()
+    if bool(classify_store_type(t)) or any(k in t for k in 재료비_글자):
+        return True
+    return bool(classify_store_type(str(it.get('글', ''))[:200].lower()))
 
 
 def 숫자_한글(n):
