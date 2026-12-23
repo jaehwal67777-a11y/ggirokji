@@ -788,6 +788,7 @@ def 시트_채우기(ws, 정보, 계획서):
         else f'이용자(혹은  보호자)명                          {정보["아동"]}   (인)      '
     if 정보['아동'] not in str(ws[칸('A42')].value):
         ws[칸('A42')] = f'이용자(혹은  보호자)명                          {정보["아동"]}   (인)      '
+    직인_찍기(ws)
 
 
 def copy_font(f):
@@ -1330,6 +1331,105 @@ def _실행(예행=False, 미리전환=None, 미리송영=None):
     return dict(출력=출력, 폴더이름=폴더이름, 월=월, 아동수=len(대상), 확인할점=len(본), 전체파일=전체파일,
                 점검표=os.path.join(출력, '점검표.xlsx'),
                 요약=[dict(아동=r[0], 담당=r[1], 서비스일수=r[2], 인정일수=r[3], 총시간=r[4], 외부시간=r[6] + r[7], 통과=(r[10] == '예')) for r in 요약])
+
+
+# ==================== 직인 (홈페이지 설정에서 지점이 올린 '직인.png') ====================
+직인_크기_cm = 1.6
+
+
+def _직인_바이트():
+    import os as _os
+    for n in ('직인.png', '직인.jpg', '직인.jpeg'):
+        if _os.path.exists(n):
+            return open(n, 'rb').read()
+    return None
+
+
+def _그림크기(b):
+    import struct
+    if b[:8] == b'\x89PNG\r\n\x1a\n':
+        w, h = struct.unpack('>II', b[16:24])
+        return w, h, 'png'
+    i = 2
+    while i < len(b) - 9:
+        if b[i] != 0xFF:
+            i += 1; continue
+        mk = b[i + 1]
+        if mk in (0xC0, 0xC1, 0xC2):
+            h, w = struct.unpack('>HH', b[i + 5:i + 9]); return w, h, 'jpeg'
+        i += 2 + struct.unpack('>H', b[i + 2:i + 4])[0]
+    return 100, 100, 'png'
+
+
+def 직인_찍기(ws):
+    """'제공기관 명 … (인)' 줄을 찾아 (인)을 맨 오른쪽 두 칸에 따로 두고, 직인을 그 칸 가운데에 찍어요.
+       직인 그림이 없으면 아무것도 바꾸지 않아요."""
+    import re as _re
+    from copy import copy as _copy
+    b = _직인_바이트()
+    if not b:
+        return
+    from openpyxl.styles import Alignment as _Al, Border as _Bd
+    from openpyxl.drawing.image import Image as _XlImage
+    from openpyxl.drawing.spreadsheet_drawing import OneCellAnchor, AnchorMarker
+    from openpyxl.drawing.xdr import XDRPositiveSize2D
+    from openpyxl.utils.units import cm_to_EMU
+    from openpyxl.utils import get_column_letter
+    줄들 = []
+    for r in range(1, (ws.max_row or 1) + 1):
+        for c in range(1, min(40, ws.max_column or 1) + 1):
+            v = ws.cell(r, c).value
+            if isinstance(v, str) and v.replace(' ', '').startswith(('제공기관명', '이용자(혹은')) and '(인)' in v:
+                줄들.append((r, c))
+    도장줄 = []
+    for r, c in 줄들:
+        rng = next((x for x in ws.merged_cells.ranges if x.min_row <= r <= x.max_row and x.min_col == c), None)
+        c1, c2 = (rng.min_col, rng.max_col) if rng else (c, c + 14)
+        if c2 - c1 < 4:
+            continue
+        cell = ws.cell(r, c1)
+        글 = _re.sub(r'\s*\(인\)\s*$', '', str(cell.value).rstrip()).rstrip() + '  '
+        글꼴, 테두리, 높이 = _copy(cell.font), cell.border, ws.row_dimensions[r].height
+        끝b = ws.cell(r, c2).border
+        if rng:
+            ws.unmerge_cells(str(rng))
+        for cc in range(c1, c2 + 1):
+            ws.cell(r, cc).border = _Bd(left=테두리.left if cc == c1 else None, right=(끝b.right or 테두리.right) if cc == c2 else None,
+                                       top=테두리.top, bottom=테두리.bottom)
+        ws.merge_cells(start_row=r, start_column=c1, end_row=r, end_column=c2 - 2)
+        ws.merge_cells(start_row=r, start_column=c2 - 1, end_row=r, end_column=c2)
+        a = ws.cell(r, c1); a.value = 글; a.font = 글꼴; a.alignment = _Al(horizontal='right', vertical='center')
+        i = ws.cell(r, c2 - 1); i.value = '(인)'; i.font = _copy(글꼴); i.alignment = _Al(horizontal='center', vertical='center')
+        if str(글).replace(' ', '').startswith('제공기관명'):
+            도장줄.append((r, c2 - 1))
+
+    def 칸폭(ci):
+        w = None
+        for _k, dim in ws.column_dimensions.items():
+            if dim.min and dim.max and dim.min <= ci <= dim.max and dim.width:
+                w = dim.width; break
+        return int(((w or 8.43) * 7 + 5) * 9525)
+
+    for r, ci in 도장줄:
+        class _그림(_XlImage):
+            def __init__(self, data):
+                self.ref = None; self._b = data
+                self.width, self.height, self.format = _그림크기(data)
+
+            def _data(self):
+                return self._b
+        img = _그림(b)
+        big = cm_to_EMU(직인_크기_cm)
+        ew, eh = (big, int(big * img.height / img.width)) if img.width >= img.height else (int(big * img.width / img.height), big)
+        가로 = int((칸폭(ci) + 칸폭(ci + 1)) / 2 - ew / 2)
+        col0 = ci - 1
+        if 가로 < 0:
+            col0, 가로 = ci - 2, 가로 + 칸폭(ci - 1)
+        위줄 = (ws.row_dimensions[r - 1].height or 15) * 12700
+        이줄 = (ws.row_dimensions[r].height or 15) * 12700
+        off = int(위줄 + 이줄 / 2 - eh / 2 + cm_to_EMU(0.15))
+        img.anchor = OneCellAnchor(_from=AnchorMarker(col=col0, colOff=가로, row=r - 2, rowOff=max(0, off)), ext=XDRPositiveSize2D(ew, eh))
+        ws.add_image(img)
 
 
 if __name__ == '__main__':

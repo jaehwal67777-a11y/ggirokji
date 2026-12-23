@@ -169,6 +169,17 @@ pre.log{margin:0;max-height:260px;overflow:auto;background:var(--code);border-ra
         <input id="month" type="number" min="1" max="12" placeholder="자동" style="width:110px">
       </label>
     </div>
+      <div class="gjCard" id="sealCard" hidden style="margin:0 0 12px">
+          <h3>🔴 <span id="sealWho">센터</span> 직인 <span class="sub">(계획서·기록지 맨 아래 '제공기관 명 … (인)'의 (인) 위에 찍혀요)</span></h3>
+          <div class="gjRow" style="align-items:center">
+            <div id="sealBox" style="width:84px;height:84px;border:1.5px dashed var(--line);border-radius:10px;display:flex;align-items:center;justify-content:center;background:#fff;overflow:hidden"><span class="sub">없음</span></div>
+            <div style="display:flex;flex-direction:column;gap:6px">
+              <label class="ghost" style="cursor:pointer;display:inline-block;padding:8px 14px;border:1px solid var(--line);border-radius:8px">직인 그림 올리기<input type="file" id="sealFile" accept="image/png,image/jpeg" hidden></label>
+              <button class="ghost" type="button" id="sealDel">직인 빼기</button>
+            </div>
+          </div>
+          <p class="hint" id="sealMsg">직인만 스캔하거나 사진 찍은 그림(png·jpg)을 한 번 올리면 이 컴퓨터에 저장돼서 계속 찍혀요. 흰 바탕은 자동으로 투명하게 바꿔요. 직인은 홈페이지 서버에 올라가지 않아요.</p>
+        </div>
       <details class="cat ev" id="tcBox" hidden open style="margin-bottom:12px">
         <summary>⭐ 특별활동 · 외부강사 수업 넣기 <span class="sub">(동물친구교실처럼 가끔 오는 활동, 강사님 시간이 바뀔 때)</span></summary>
         <p class="hint">위에서부터 ①~④만 채우고 [넣기]를 누르세요. 시간표 엑셀은 안 고쳐도 돼요.</p>
@@ -192,17 +203,6 @@ pre.log{margin:0;max-height:260px;overflow:auto;background:var(--code);border-ra
       </details>
       <details class="cat ev" id="gjSet" hidden open style="margin-bottom:12px">
         <summary>⚙️ 광진 설정 <span class="sub">(체크하고 [넣기]만 누르면 다음 만들기부터 바로 적용돼요)</span></summary>
-        <div class="gjCard">
-          <h3>🔴 센터 직인 <span class="sub">(계획서·기록지 맨 아래 '제공기관 명 … (인)'의 (인) 위에 찍혀요)</span></h3>
-          <div class="gjRow" style="align-items:center">
-            <div id="sealBox" style="width:84px;height:84px;border:1.5px dashed var(--line);border-radius:10px;display:flex;align-items:center;justify-content:center;background:#fff;overflow:hidden"><span class="sub">없음</span></div>
-            <div style="display:flex;flex-direction:column;gap:6px">
-              <label class="ghost" style="cursor:pointer;display:inline-block;padding:8px 14px;border:1px solid var(--line);border-radius:8px">직인 그림 올리기<input type="file" id="sealFile" accept="image/png,image/jpeg" hidden></label>
-              <button class="ghost" type="button" id="sealDel">직인 빼기</button>
-            </div>
-          </div>
-          <p class="hint" id="sealMsg">직인만 스캔하거나 사진 찍은 그림(png·jpg)을 한 번 올리면 이 컴퓨터에 저장돼서 계속 찍혀요. 흰 바탕은 자동으로 투명하게 바꿔요. 직인은 홈페이지 서버에 올라가지 않아요.</p>
-        </div>
         <div class="gjCard">
           <h3>기록지 규칙</h3>
           <label class="tg"><input type="checkbox" data-k="그룹_같은활동" data-def="1"> 같은 날 같은 선생님 그룹이 같이 있는 시간은 <b>활동을 똑같이</b> 맞추기</label>
@@ -522,7 +522,8 @@ async function runEngine(){
     var nm=f.name.replace(/[\\/]/g,'_'); FS.writeFile('/work/'+nm,new Uint8Array(f.small||f.bytes));
   });
   var cfgText=$('cfg').value||'';
-  if(gj){ var sealB=sealGet(); if(sealB){ try{ FS.writeFile('/work/직인.png',Uint8Array.from(atob(sealB),function(c){return c.charCodeAt(0)})); }catch(e){} }
+  var sealB=sealGet(); if(sealB){ try{ FS.writeFile('/work/직인.png',Uint8Array.from(atob(sealB),function(c){return c.charCodeAt(0)})); }catch(e){} }
+  if(gj){
     FS.writeFile('/work/_ocr.json',JSON.stringify(ocr)); var mv=$('month').value; if(mv) cfgText+='\n처리할_월 = '+parseInt(mv,10)+'\n'; }
   FS.writeFile('/work/지점설정.txt',cfgText);
   py.globals.set('_year',$('year').value||'');
@@ -729,7 +730,8 @@ function addList(k,val,def){ if(!val)return; var L=gjVal(k,def||[]); if(L.indexO
 $('hoAdd').addEventListener('click',function(){addList('추가_휴일',$('hoDate').value);$('hoDate').value=''});
 $('mwAdd').addEventListener('click',function(){var L=gjVal('재료비_글자',GJDEF['재료비_글자']);if(!L.length)L=GJDEF['재료비_글자'].slice();var v=($('mwName').value||'').trim();if(v&&L.indexOf(v)<0)L.push(v);cfgSet('재료비_글자',pyStr(L),GJWHY['재료비_글자']);$('mwName').value=''});
 /* ===== 직인: 이 컴퓨터 브라우저에만 저장 ===== */
-function sealGet(){ try{return localStorage.getItem('gj-seal')||''}catch(e){return ''} }
+function sealKey(){ return 'seal-'+state.branch }
+function sealGet(){ try{ var v=localStorage.getItem(sealKey()); if(!v&&state.branch==='gwangjin'){ v=localStorage.getItem('gj-seal'); if(v) localStorage.setItem(sealKey(),v); } return v||'' }catch(e){return ''} }
 function drawSeal(){ var b=sealGet(), box=$('sealBox'); box.textContent='';
   if(b){ var im=document.createElement('img'); im.src='data:image/png;base64,'+b; im.style.maxWidth='100%'; im.style.maxHeight='100%'; box.appendChild(im); $('sealMsg').textContent='✅ 직인이 저장돼 있어요. 계획서·기록지 모든 시트의 (인) 위에 같은 자리·같은 크기로 찍혀요.'; }
   else { box.appendChild(el('span','sub','없음')); $('sealMsg').textContent='직인만 스캔하거나 사진 찍은 그림(png·jpg)을 한 번 올리면 이 컴퓨터에 저장돼서 계속 찍혀요. 흰 바탕은 자동으로 투명하게 바꿔요. 직인은 홈페이지 서버에 올라가지 않아요.'; } }
@@ -738,10 +740,10 @@ $('sealFile').addEventListener('change',function(){ var f=this.files&&this.files
     var cv=document.createElement('canvas'); cv.width=W; cv.height=H; var cx=cv.getContext('2d'); cx.imageSmoothingQuality='high'; cx.drawImage(img,0,0,W,H);
     var d=cx.getImageData(0,0,W,H), p=d.data; for(var i=0;i<p.length;i+=4){ var r=p[i],g=p[i+1],b=p[i+2]; var red=r-(g+b)/2; if(red<25){ p[i+3]=0 } else { p[i+3]=Math.min(255,Math.round((red-25)*4))*p[i+3]/255|0; p[i]=205;p[i+1]=25;p[i+2]=55 } }
     cx.putImageData(d,0,0); var b64=cv.toDataURL('image/png').split(',')[1];
-    try{ localStorage.setItem('gj-seal',b64); }catch(e){ $('sealMsg').textContent='저장하지 못했어요. 그림이 너무 크면 작게 잘라서 다시 올려 주세요.'; return }
+    try{ localStorage.setItem(sealKey(),b64); }catch(e){ $('sealMsg').textContent='저장하지 못했어요. 그림이 너무 크면 작게 잘라서 다시 올려 주세요.'; return }
     URL.revokeObjectURL(url); drawSeal(); };
   img.src=url; this.value=''; });
-$('sealDel').addEventListener('click',function(){ try{localStorage.removeItem('gj-seal')}catch(e){} drawSeal(); });
+$('sealDel').addEventListener('click',function(){ try{localStorage.removeItem(sealKey()); if(state.branch==='gwangjin')localStorage.removeItem('gj-seal')}catch(e){} drawSeal(); });
 
 $('jaAdd').addEventListener('click',function(){var v=($('jaName').value||'').trim().replace(/^자율활동-?/,'');if(!v)return;var L=gjVal('자율활동_종류',GJDEF['자율활동_종류']);if(L.indexOf(v)<0)L.push(v);cfgSet('자율활동_종류',pyStr(L),GJWHY['자율활동_종류']);$('jaName').value=''});
 segInit('jaSeg',function(v){cfgSet('자율활동_이름',pyStr(v),GJWHY['자율활동_이름'])});
@@ -819,7 +821,8 @@ function refresh(){
   $('cfgSum').innerHTML=gj?'🔧 고급: 설정 글 직접 보기 <span class="sub">(컴퓨터 잘 아는 분만. 보통은 위 ⚙️ 광진 설정만 쓰면 돼요)</span>':'이 지점 설정 보기·고치기 <span class="sub">(보통은 안 건드려도 돼요)</span>';
   if(gj) $('cfgBox').open=false;
   if(gj&&!$('tcStart').options.length){$('tcStart').innerHTML=$('evStart').innerHTML;$('tcEnd').innerHTML=$('evEnd').innerHTML;$('tcStart').value='16';$('tcEnd').value='17';}
-  if(gj){ drawTeach(); drawGJ(); tcPreview(); drawSeal(); }
+  if(gj){ drawTeach(); drawGJ(); tcPreview(); }
+  var bo=branchObj(); $('sealCard').hidden=!bo; if(bo){ $('sealWho').textContent=bo.name+'점'; drawSeal(); }
   $('picker').setAttribute('accept',gj?'.xlsx,.xls,.cell,.jpg,.jpeg,.png,.pdf,.hwpx':'.xlsx');
   $('dropT').textContent=gj?'여기에 파일을 끌어다 놓거나 눌러서 고르세요':'여기에 엑셀 파일을 끌어다 놓거나 눌러서 고르세요';
   $('dropS').textContent=gj?'꼭: 바우처 결제 엑셀 · 시간표 엑셀 · 영수증 사진(JPG·PNG) 또는 영수증 PDF  /  있으면: 카드 이용내역 · 안전교육 엑셀  (한셀은 .xlsx로 저장)':'결제내역, 시간표, 현양식 3개를 한꺼번에 올리면 돼요 (.xlsx)';
