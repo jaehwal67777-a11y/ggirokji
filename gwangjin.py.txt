@@ -1,0 +1,3308 @@
+# -*- coding: utf-8 -*-
+"""
+광진점 활동계획서·기록지 + 지출내역확인서 통합 엔진 (홈페이지용)
+- 광진점 record_plan_maker_v7 규칙을 그대로 옮기고(판다스 없이), 점검에서 찾은 오류를 고쳤어요.
+- 영수증(카드 이용내역 엑셀 / 지출 엑셀 / 영수증 사진)을 한 번에 읽어
+  ① 기록지 활동명에 반영하고 ② 지출내역확인서(한글 hwpx)까지 같이 만들어요.
+"""
+import os, sys, datetime, calendar, math, io, zipfile, zlib, base64, re, json, ast
+import xml.etree.ElementTree as ET
+from copy import copy, deepcopy
+import openpyxl
+from openpyxl.styles import Font, Alignment, Border, Side, PatternFill
+from openpyxl.cell.rich_text import TextBlock, CellRichText
+from openpyxl.cell.text import InlineFont
+
+HAS_WIN32 = False
+try:
+    import olefile
+    HAS_OLEFILE = True
+except ImportError:
+    HAS_OLEFILE = False
+
+연도 = None   # 홈페이지에서 넣어줘요 (비우면 자동)
+
+# ==================== 설정 (홈페이지 '설정' 칸에서 바꿀 수 있어요) ====================
+처리할_월 = 0                 # 0 = 결제내역에서 가장 마지막 달. 예: 11
+외부강사는_내부 = True         # True = '(외부강사)' 수업은 센터 안 수업이라 내부 시간으로 세요
+결제오류_인력바꾸기 = {}       # 예: {'2026-09-02': ['박진우', '박윤정']} → 그날 박진우 결제를 박윤정 그룹으로
+결제오류_문구 = '결제오류 : {새} 그룹으로 진행됨'
+추가_휴일 = []                 # 예: ['2026-06-03'] (공휴일 목록에 없는 휴일)
+카드내역_뺄_글자 = ['급여', '월급', '상여', '퇴직', '보험', '연금', '공단', '국세', '지방세', '세금', '원천세', '부가세',
+                 '이체', '송금', '수수료', '이자', '대출', '카드대금', '자동이체', '공과금', '관리비', '임대료', '월세',
+                 '통신', '전기요금', '가스요금', '수도요금', '보증금', '환불', '취소']
+재료비_글자 = ['재료', '식자재', '쿠팡', 'coupang', '로켓배송', '구매', '구입', '물품', '간식']   # 마트·다이소·편의점은 가게 이름으로 따로 알아봐요
+수입_금액 = 0                  # 확인서 1쪽 '수입' 칸
+확인서_날짜 = '월'             # '월' = 그달 1일~말일, '영수증' = 첫 영수증~마지막 영수증 날짜
+사진_순서로_짝짓기 = False      # True = 짝을 못 찾은 사진이 남은 영수증 수와 같으면 순서대로 붙여요(확인필요 표시)
+
+설정_이름들 = ['처리할_월', '외부강사는_내부', '결제오류_인력바꾸기', '결제오류_문구', '추가_휴일', '카드내역_뺄_글자',
+            '재료비_글자', '수입_금액', '확인서_날짜', '사진_순서로_짝짓기']
+설정_설명 = {
+    '처리할_월': "만들 달. 0이면 결제내역에서 가장 마지막 달을 만들어요. 예: 11",
+    '외부강사는_내부': "True = '(외부강사)' 수업은 내부 시간으로 세요. False = 예전처럼 외부로 세요",
+    '결제오류_인력바꾸기': "결제를 다른 선생님 이름으로 잘못 한 날. 예: {'2026-09-02': ['박진우', '박윤정']} (날짜에 연도까지 적어요)",
+    '결제오류_문구': "결제오류 날 기록지 특이사항 문구. {새} 자리에 바뀐 선생님 이름이 들어가요",
+    '추가_휴일': "공휴일 목록에 없는 쉬는 날. 예: ['2026-06-03']",
+    '카드내역_뺄_글자': "카드/통장 내역에서 이 글자가 들어간 줄은 지출로 보지 않아요 (급여·4대보험 등). 예: ['급여', '보험']",
+    '재료비_글자': "이 글자가 들어간 지출은 확인서에 '■ 프로그램 재료비'로 체크해요",
+    '수입_금액': "지출내역확인서 1쪽 '수입' 칸 금액",
+    '확인서_날짜': "'월' = 확인서 1쪽 날짜를 그달 1일~말일로, '영수증' = 첫 영수증~마지막 영수증 날짜로",
+    '사진_순서로_짝짓기': "True = 짝을 못 찾은 사진 수와 남은 영수증 수가 같으면 순서대로 붙여요 (확인필요로 표시)",
+}
+
+
+def 설정_불러오기():
+    g = globals(); 바뀜, 문제 = [], []
+    p = '지점설정.txt'
+    if not os.path.exists(p):
+        return 바뀜, 문제
+    for 줄 in open(p, encoding='utf-8').read().splitlines():
+        s = 줄.split('#', 1)[0].strip() if not 줄.strip().startswith(('{', '[')) else 줄.strip()
+        if '=' not in s:
+            continue
+        이름, 값 = s.split('=', 1)
+        이름 = 이름.strip()
+        if 이름 not in 설정_이름들:
+            continue
+        try:
+            g[이름] = ast.literal_eval(값.strip())
+            바뀜.append(이름)
+        except Exception:
+            문제.append(f'{이름} 줄을 읽지 못했어요: {값.strip()[:40]}')
+    return 바뀜, 문제
+
+
+def _isna(v):
+    if v is None:
+        return True
+    if isinstance(v, float) and v != v:
+        return True
+    return False
+
+
+def _num(v):
+    try:
+        return float(str(v).replace(',', '').strip())
+    except Exception:
+        return 0.0
+
+# ==================== 2026 구청 공식 활동계획서·기록지 양식 내장 (별도 첨부 불필요) ====================
+EMBEDDED_TEMPLATE_ZLIB_B64 = """
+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
+"""
+
+def get_embedded_template_bytes():
+    compact = "".join(EMBEDDED_TEMPLATE_ZLIB_B64.split())
+    return zlib.decompress(base64.b64decode(compact))
+
+def resource_path(rel):
+    return os.path.join(getattr(sys, '_MEIPASS', os.path.abspath(".")), rel)
+
+# ==================== 공통 엑셀/날짜/시간 유틸 ====================
+def safe_load_wb(path_or_bytes, **kw):
+    """AlternateContent 스타일 버그 우회 워크북 로더 (파일 경로 및 메모리 바이트 모두 지원)"""
+    if isinstance(path_or_bytes, (bytes, bytearray)):
+        raw = bytes(path_or_bytes)
+    elif isinstance(path_or_bytes, str) and os.path.exists(path_or_bytes):
+        with open(path_or_bytes, 'rb') as f:
+            raw = f.read()
+    else:
+        return openpyxl.load_workbook(path_or_bytes, **kw)
+
+    try:
+        ib, ob = io.BytesIO(raw), io.BytesIO()
+        ns_main = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+        with zipfile.ZipFile(ib, 'r') as zi, zipfile.ZipFile(ob, 'w', compression=zipfile.ZIP_DEFLATED) as zo:
+            for it in zi.infolist():
+                ct = zi.read(it.filename)
+                if it.filename == 'xl/styles.xml':
+                    rt = ET.fromstring(ct)
+                    for tag in ('cellXfs', 'cellStyleXfs'):
+                        xfs = rt.find(f'{{{ns_main}}}{tag}')
+                        if xfs is not None:
+                            nc = []
+                            for ch in list(xfs):
+                                if ch.tag.endswith('AlternateContent'):
+                                    found = ch.find(f'.//{{{ns_main}}}xf')
+                                    nc.append(found if found is not None else ch)
+                                else:
+                                    nc.append(ch)
+                            xfs.clear()
+                            for c in nc:
+                                xfs.append(c)
+                            xfs.set('count', str(len(nc)))
+                    ct = ET.tostring(rt, encoding='utf-8', xml_declaration=True)
+                zo.writestr(it, ct)
+        ob.seek(0)
+        return openpyxl.load_workbook(ob, **kw)
+    except Exception:
+        return openpyxl.load_workbook(io.BytesIO(raw), **kw)
+
+def is_red_font_cell(cell):
+    try:
+        if not cell or not cell.font or not cell.font.color:
+            return False
+        col = cell.font.color
+        if col.type == 'rgb' and col.rgb:
+            rgb = str(col.rgb).strip()
+            if len(rgb) >= 6:
+                hex6 = rgb[-6:]
+                r, g, b = int(hex6[0:2], 16), int(hex6[2:4], 16), int(hex6[4:6], 16)
+                if r >= 165 and g <= 95 and b <= 95:
+                    return True
+    except Exception:
+        pass
+    return False
+
+def get_red_row_indices(wb, sheet_name):
+    red_indices = set()
+    if not wb or sheet_name not in wb.sheetnames:
+        return red_indices
+    ws = wb[sheet_name]
+    for (r, c), cell in getattr(ws, '_cells', {}).items():
+        if r < 2 or (r - 2) in red_indices:
+            continue
+        if cell.value is not None and str(cell.value).strip() != '':
+            if is_red_font_cell(cell):
+                red_indices.add(r - 2)
+    return red_indices
+
+def find_month_sheet(names, m, mode=None):
+    pat_m = rf'(?<!\d)0?{m}월'
+    if mode == 'after':
+        for s in names:
+            st = str(s).strip()
+            if re.search(pat_m, st) and '방과후' in st:
+                return s
+        for s in names:
+            st = str(s).strip()
+            if st in (f"{m}월", f"{m:02d}월"):
+                return s
+    elif mode == 'day':
+        for s in names:
+            st = str(s).strip()
+            if re.search(pat_m, st) and '주간' in st:
+                return s
+        return None
+    for s in names:
+        if str(s).strip() in (f"{m}월", f"{m:02d}월"):
+            return s
+    for s in names:
+        if re.search(pat_m, str(s).strip()):
+            return s
+    return None
+
+def parse_excel_date(val, exp_year=2026):
+    if _isna(val):
+        return ""
+    if isinstance(val, (datetime.datetime, datetime.date)):
+        return val.strftime('%Y-%m-%d')
+    try:
+        n = float(val)
+        if 30000 < n < 60000:
+            return (datetime.date(1899, 12, 30) + datetime.timedelta(days=int(n))).strftime('%Y-%m-%d')
+    except Exception:
+        pass
+    s = str(val).strip()
+    m = re.search(r'(202\d)\s*[-/.년]\s*(\d{1,2})\s*[-/.월]\s*(\d{1,2})', s)
+    if m:
+        return f"{m.group(1)}-{m.group(2).zfill(2)}-{m.group(3).zfill(2)}"
+    m2 = re.match(r'^(\d{1,2})\s*[-/.월]\s*(\d{1,2})\s*일?$', s)
+    if m2:
+        return f"{exp_year}-{m2.group(1).zfill(2)}-{m2.group(2).zfill(2)}"
+    return s
+
+def parse_excel_time(val):
+    if _isna(val):
+        return ""
+    if isinstance(val, (datetime.time, datetime.datetime)):
+        return val.strftime('%H:%M')
+    try:
+        n = float(val)
+        if 0 <= n < 1:
+            tm = int(round(n * 1440))
+            return f"{(tm // 60) % 24:02d}:{tm % 60:02d}"
+    except Exception:
+        pass
+    s = str(val).strip()
+    m_sec = re.match(r'^(\d{1,2}):(\d{2}):\d{2}$', s)
+    if m_sec:
+        return f"{int(m_sec.group(1)):02d}:{m_sec.group(2)}"
+    m_hm = re.match(r'^(\d{1,2}):(\d{2})$', s)
+    if m_hm:
+        return f"{int(m_hm.group(1)):02d}:{m_hm.group(2)}"
+    return s
+
+def parse_dt(v):
+    if _isna(v):
+        return None
+    if isinstance(v, (datetime.datetime, datetime.date)):
+        return v.month, v.day, getattr(v, 'hour', 0), getattr(v, 'minute', 0)
+    s = str(v).strip()
+    sn = s.replace('.', '-').replace('/', '-')
+    if '-' in sn and ':' in sn:
+        try:
+            ps = sn.split()
+            dp = [int(x) for x in ps[0].split('-') if x]
+            m, d = (dp[1], dp[2]) if len(dp) == 3 else (dp[0], dp[1])
+            tp = [int(x) for x in ps[1].split(':') if x]
+            return m, d, tp[0], (tp[1] if len(tp) > 1 else 0)
+        except Exception:
+            return None
+    if len(s) >= 8 and s.isdigit():
+        try:
+            return int(s[2:4]), int(s[4:6]), int(s[6:8]), 0
+        except Exception:
+            return None
+    return None
+
+def parse_time_to_float(t_str):
+    if not t_str:
+        return None
+    m = re.search(r'(\d{1,2}):(\d{2})', str(t_str))
+    return (int(m.group(1)) + int(m.group(2)) / 60.0) if m else None
+
+def parse_hhmm_to_min(t_str):
+    if not t_str:
+        return None
+    m = re.search(r'(\d{1,2}):(\d{2})', str(t_str))
+    return (int(m.group(1)) * 60 + int(m.group(2))) if m else None
+
+def fmt_min(mins):
+    mins = int(round(mins))
+    return f"{mins // 60:02d}:{mins % 60:02d}"
+
+def is_daytime_slot(hr_float):
+    if hr_float is None:
+        return False
+    return hr_float < (14.0 + 40.0 / 60.0)
+
+def get_safe_dow(y, m, d):
+    try:
+        return ["월", "화", "수", "목", "금", "토", "일"][
+            datetime.date(y, m, max(1, min(d, calendar.monthrange(y, m)[1]))).weekday()
+        ]
+    except Exception:
+        return "월"
+
+def fmt_h(v):
+    if v == "" or _isna(v):
+        return 0
+    try:
+        f = float(v)
+        return int(f) if f.is_integer() else f
+    except Exception:
+        return 0
+
+def fmt_hr(hf):
+    total_m = int(round(float(hf) * 60))
+    return f"{total_m // 60:02d}:{total_m % 60:02d}"
+
+def strip_session_number(t):
+    if not t:
+        return ""
+    return re.sub(r'\s*\([1-9]\)\s*$', '', str(t)).strip()
+
+def normalize_program_label(t):
+    if not t or str(t).strip().lower() == 'nan':
+        return ""
+    s = str(t).strip()
+    for b in ('현장구매', '현장 구매', '프로그램준비', '프로그램 준비', '사전구매', '사전 구매', '온라인 결제', '온라인결제'):
+        s = s.replace(b, '')
+    s = re.sub(r'\s{2,}', ' ', re.sub(r'^\s*-\s*|\s*-\s*$', '', re.sub(r'\(\s*\)', '', s))).strip()
+    if not s:
+        return ""
+
+    s = strip_session_number(s)
+    if s.startswith('체험활동-') and '(외부)' in s:
+        s = '외부활동-' + s[len('체험활동-'):].replace('(외부)', '').strip()
+    elif s.endswith('(외부)') and not s.startswith('외부'):
+        s = s[:-len('(외부)')].strip()
+
+    if '-' not in s:
+        m = re.match(r'^([가-힣A-Za-z0-9]+)\(([^)]+)\)$', s)
+        if m and '협' not in m.group(2) and '강사' not in m.group(2) and '수업료' not in m.group(2):
+            s = f"{m.group(1).strip()}-{m.group(2).strip()}"
+
+    compact = re.sub(r'\s+', '', s)
+    if compact in ("신체활동", "신체활동(협)", "신체활동-볼링", "신체활동-볼링장", "신체활동-볼링(협)", "신체활동-볼링장(협)"):
+        return "신체활동-볼링장(협)"
+    if compact in ("스포츠활동", "스포츠활동(협)", "스포츠활동-볼링", "스포츠활동-볼링장", "스포츠활동-볼링(협)", "스포츠활동-볼링장(협)"):
+        return "스포츠활동-볼링장(협)"
+    if compact in ("볼링", "볼링장"):
+        return "신체활동-볼링장(협)"
+    if '동물매개' in compact:
+        return "동물매개(강사비)"
+    return s
+
+def is_animal_mediated(prog):
+    return bool(prog and '동물매개' in re.sub(r'\s+', '', str(prog)))
+
+def is_instructor_fee(prog):
+    if not prog:
+        return False
+    p = re.sub(r'\s+', '', str(prog))
+    if '동물매개' in p:
+        return False
+    return ('강사료' in p) or ('강사비' in p)
+
+def is_non_program_expense(prog):
+    if not prog:
+        return False
+    p = re.sub(r'\s+', '', str(prog))
+    if '동물매개' in p:
+        return False
+    non_prog_kws = (
+        '주차비', '주차료', '주차요금', '주차권', '주유', '송영', '차량비', '차량점검', '내부세차', '외부세차', '세차',
+        '강사비', '강사료', '비품구입', '주간비품', '비품비', '폐기물',
+        '명절선물', '직원생일'
+    )
+    # ★ 고침: '추석'·'설날'은 선물일 때만 비프로그램 (추석 송편 만들기 같은 활동은 그대로)
+    if any(k in p for k in ('추석', '설날', '명절')) and ('선물' in p or not re.search(r'만들기|요리|활동|체험|놀이|만들|나눔', p)):
+        return True
+    if p in ('주차',) or p.startswith('주차-') or p.endswith('주차'):
+        return True
+    if any(k in p for k in non_prog_kws):
+        if p.startswith('일상생활활동-'):
+            return False
+        return True
+    return False
+
+def parse_row_directives(row_texts):
+    full = " ".join(str(x).strip() for x in row_texts if x and str(x).strip().lower() != 'nan')
+    compact = re.sub(r'\s+', '', full)
+    skip_record = any(k in compact.lower() for k in ('기록지x', '기록지제외', '기록지미기입'))
+    hwp_only = ('지출청구서에만' in compact) or ('지출청구서만' in compact)
+    return skip_record, hwp_only
+
+def classify_store_type(t):
+    if not t:
+        return ""
+    s = str(t).lower().strip()
+    if any(k in s for k in ('다이소', '아성다이소', 'daiso')):
+        return "다이소"
+    if any(k in s for k in ('gs25', '지에스25', '세븐일레븐', '7-eleven', '이마트24', 'emart24', '미니스톱', '씨유', 'bgf리테일', '코리아세븐', '편의점')) or re.search(r'(?<![a-z])cu(?![a-z])', s):
+        return "편의점"
+    if any(k in s for k in ('이마트', '홈플러스', '롯데마트', '하나로마트', '하나로클럽', '농협하나로', '농협마트', '노브랜드', '트레이더스', '코스트코', '식자재', 'gs더프레시', '롯데슈퍼', '슈퍼마켓')):
+        return "마트"
+    # ★ 고침: '스마트팜'·'스마트폰'·'슈퍼배드'처럼 단어 일부인 경우는 마트가 아님
+    if re.search(r'(?<!스)마트(?!폰|팜|워치|패드|tv|기기|학습)', s) or re.search(r'슈퍼(?!배드|맨|히어로|스타|키드|노바|파워|문|윙스|플렉스|스타즈)', s):
+        return "마트"
+    return ""
+
+def is_online_only_receipt(t):
+    if not t:
+        return False
+    s = str(t).lower()
+    if any(k in s for k in ('쿠팡', 'coupang', '온라인 결제', '온라인결제', '온라인이체', '온라인 이체', '거래명세', '로켓배송', '사전예약', '사전예매', '예매', '동물매개')):
+        return True
+    return any(k in s for k in ('네이버', 'naver', 'n페이')) and not classify_store_type(s)
+
+def norm_sat_title(t):
+    c = re.sub(r'^외부활동\s*[-:]?\s*', '', str(t or '').strip()).strip()
+    c = strip_session_number(c)
+    return c or "주말 체험활동"
+
+def clean_sched_text(raw):
+    if not raw:
+        return ""
+    lns = [x.strip() for x in str(raw).strip().splitlines() if x.strip()]
+    heads = ('요리활동', '나눔요리', '외부활동', '외부체험', '미술활동', '공예활동', '체육활동', '신체활동', '스포츠활동', '과학활동', '예술활동', '일상생활활동', '음악활동', '계절활동', '자율활동', '지역사회탐방')
+    if len(lns) >= 2 and lns[0] in heads and not lns[1].startswith('(협)'):
+        tail = " ".join(lns[1:]).strip()
+        tail = re.sub(r'^\(([^)]+)\)$', r'\1', tail).strip() if '협' not in tail else tail
+        return normalize_program_label(f"{lns[0]}-{tail}")
+    return normalize_program_label(" ".join(lns))
+
+def norm_weekday_act(act, day, seed=0):
+    if not act:
+        return ""
+    a = clean_sched_text(act)
+    if a == "요리활동":
+        return f"요리활동-{['스파게티', '야채볶음밥', '샌드위치', '김치볶음밥', '오므라이스', '유부초밥', '미니피자'][day % 7]}"
+    if "자율활동" in a and "or" in a.lower():
+        return f"자율활동-{['퍼즐', '보드게임', '문제집'][(day + seed) % 3]}"
+    return a
+
+def calc_prog_similarity(a, b):
+    """엑셀 프로그램명과 한글파일 타이핑 프로그램명 간 유사도 점수 (0~10)"""
+    if not a or not b:
+        return 0.0
+    sa = re.sub(r'[\s\-_()（）·/]+', '', str(a)).lower()
+    sb = re.sub(r'[\s\-_()（）·/]+', '', str(b)).lower()
+    if not sa or not sb:
+        return 0.0
+    if sa == sb:
+        return 10.0
+    if sa in sb or sb in sa:
+        return 7.5
+    ta = set(re.findall(r'[가-힣a-z0-9]{2,}', str(a).lower()))
+    tb = set(re.findall(r'[가-힣a-z0-9]{2,}', str(b).lower()))
+    stop = {'활동', '외부', '외부활동', '체험', '체험활동', '프로그램', '협'}
+    ta_c, tb_c = ta - stop, tb - stop
+    if ta_c and tb_c:
+        ov = len(ta_c & tb_c)
+        if ov > 0:
+            return 3.0 + 4.0 * (ov / max(len(ta_c), len(tb_c)))
+    if ('볼링' in sa or '스포츠' in sa or '신체' in sa) and ('볼링' in sb or '스포츠' in sb or '신체' in sb):
+        return 6.0
+    ga = {sa[i:i+2] for i in range(max(0, len(sa) - 1))}
+    gb = {sb[i:i+2] for i in range(max(0, len(sb) - 1))}
+    if ga and gb:
+        jacc = len(ga & gb) / len(ga | gb)
+        if jacc >= 0.25:
+            return 5.0 * jacc
+    return 0.0
+
+# ==================== 지출청구서(한글파일 HWPX / HWP) 텍스트 전용 파서 ====================
+def extract_fields_from_paras(paras, seq_idx):
+    """
+    이미지 파일명/메타데이터는 보지 않고, 사용자가 직접 타이핑한 텍스트만 추출:
+    - amount: '2. 금 액' (없으면 상단 '금액 금 ...원')
+    - program_name: '5. 프로그램명' (다음 번호 줄 전까지 줄바꿈 이어붙임)
+    - participants: '6. 참여이용자' / '6. 참여자' (다음 번호 줄 전까지 이어붙임)
+    - category: '1. 내 역' (참고용 — 재료비 체크만으로 온라인 강제 제외하지 않음)
+    """
+    amt_top = amt_body = None
+    cat = prog = parts = ''
+    is_mat = False
+    cur_field = None
+
+    for raw_ln in paras:
+        ln = re.sub(r'\s+', ' ', str(raw_ln)).strip()
+        if not ln:
+            continue
+        if ln.startswith('<영수증') or ln.startswith('※'):
+            cur_field = None
+            continue
+        if re.match(r'^금액\s*금\s*', ln):
+            mn = re.search(r'([\d,]+)\s*원', ln)
+            if mn:
+                amt_top = int(mn.group(1).replace(',', ''))
+            cur_field = None
+            continue
+        m1 = re.match(r'^1\.\s*내\s*역\s*[:：]?\s*(.*)', ln)
+        if m1:
+            cat = m1.group(1).strip()
+            is_mat = bool(re.search(r'■\s*프로그램\s*재료비', cat))
+            cur_field = None
+            continue
+        m2 = re.match(r'^2\.\s*금\s*액\s*[:：]?\s*(.*)', ln)
+        if m2:
+            mn = re.search(r'([\d,]+)', m2.group(1))
+            if mn:
+                amt_body = int(mn.group(1).replace(',', ''))
+            cur_field = None
+            continue
+        if re.match(r'^[34]\.\s*(세부내역|결제방법)', ln):
+            cur_field = None
+            continue
+        m5 = re.match(r'^5\.\s*프로그램\s*명\s*[:：]?\s*(.*)', ln)
+        if m5:
+            prog = m5.group(1).strip()
+            cur_field = 'prog'
+            continue
+        m6 = re.match(r'^6\.\s*참여\s*(?:이용)?자\s*[:：]?\s*(.*)', ln)
+        if m6:
+            parts = m6.group(1).strip()
+            cur_field = 'parts'
+            continue
+        if re.match(r'^\d+\.', ln):
+            cur_field = None
+            continue
+
+        if cur_field == 'prog':
+            prog = f"{prog} {ln}".strip() if prog else ln
+        elif cur_field == 'parts':
+            parts = f"{parts}, {ln}".strip(' ,') if parts else ln
+
+    amt = amt_body if amt_body is not None else (amt_top or 0)
+    if amt == 0 and not prog and not parts:
+        return None
+    return {
+        'seq': seq_idx,
+        'amount': amt,
+        'program_name': prog.strip(),
+        'participants': parts.strip(),
+        'category': cat,
+        'is_material': is_mat,
+    }
+
+def parse_hwpx_expense_file(path, fallback_month=None):
+    """HWPX에서 표지(날짜·총액)와 본문 타이핑 텍스트(금액·프로그램명·참여이용자)만 추출."""
+    cover = {'date_range': '', 'month': fallback_month, 'total_amount': None, 'income': None}
+    by_month = {}
+    with zipfile.ZipFile(path, 'r') as zf:
+        sec_names = sorted(n for n in zf.namelist() if re.match(r'Contents/section\d+\.xml$', n))
+        seq = 0
+        for sn in sec_names:
+            root = ET.fromstring(zf.read(sn))
+            for tbl in root.iter():
+                if tbl.tag.split('}')[-1] != 'tbl':
+                    continue
+                paras, rows_cells = [], []
+                for tr in tbl:
+                    if tr.tag.split('}')[-1] == 'tr':
+                        r_cells = []
+                        for tc in tr:
+                            if tc.tag.split('}')[-1] == 'tc':
+                                tc_ps = []
+                                for p in tc.iter():
+                                    if p.tag.split('}')[-1] == 'p':
+                                        t = "".join(n.text for n in p.iter() if n.tag.split('}')[-1] == 't' and n.text).strip()
+                                        if t:
+                                            tc_ps.append(t)
+                                            paras.append(t)
+                                r_cells.append("\n".join(tc_ps))
+                        rows_cells.append(r_cells)
+
+                flat = "\n".join(paras)
+
+                if '총액' in flat and '수입' in flat and len(rows_cells) <= 6:
+                    for rc in rows_cells:
+                        if len(rc) >= 2:
+                            k = re.sub(r'\s+', '', rc[0])
+                            v = re.sub(r'\s+', ' ', rc[1]).strip()
+                            if '날짜' in k:
+                                cover['date_range'] = v
+                                m_mo = re.search(r'(202\d)\s*[/.\-]\s*(1[0-2]|0?[1-9])\s*[/.\-]', v)
+                                if m_mo:
+                                    cover['month'] = int(m_mo.group(2))
+                            elif '총액' in k:
+                                mn = re.search(r'([\d,]+)', v)
+                                if mn:
+                                    cover['total_amount'] = int(mn.group(1).replace(',', ''))
+                            elif '수입' in k:
+                                mn = re.search(r'([\d,]+)', v)
+                                if mn:
+                                    cover['income'] = int(mn.group(1).replace(',', ''))
+                    continue
+
+                if ('프로그램명' in flat or '프로그램 명' in flat) or ('참여이용자' in flat or '참여자' in flat):
+                    item = extract_fields_from_paras(paras, seq)
+                    if not item:
+                        continue
+                    target_m = cover['month'] or fallback_month
+                    if not target_m:
+                        continue
+                    item['month'] = target_m
+                    by_month.setdefault(target_m, []).append(item)
+                    seq += 1
+
+    return cover, by_month
+
+def extract_text_from_hwp_ole(path):
+    if not HAS_OLEFILE:
+        return ""
+    try:
+        if not olefile.isOleFile(path):
+            return ""
+        ole = olefile.OleFileIO(path)
+        chunks = []
+        for entry in ole.listdir():
+            if len(entry) == 2 and entry[0] == 'BodyText' and entry[1].startswith('Section'):
+                raw = ole.openstream(entry).read()
+                try:
+                    data = zlib.decompress(raw, -15)
+                except Exception:
+                    try:
+                        data = zlib.decompress(raw)
+                    except Exception:
+                        continue
+                pos, dlen = 0, len(data)
+                while pos + 4 <= dlen:
+                    hdr = int.from_bytes(data[pos:pos+4], 'little')
+                    pos += 4
+                    tag_id = hdr & 0x3FF
+                    size = (hdr >> 20) & 0xFFF
+                    if size == 0xFFF:
+                        if pos + 4 > dlen:
+                            break
+                        size = int.from_bytes(data[pos:pos+4], 'little')
+                        pos += 4
+                    if pos + size > dlen:
+                        break
+                    if tag_id == 67:
+                        rec = data[pos:pos+size]
+                        u_txt, i = [], 0
+                        while i + 2 <= len(rec):
+                            ch = int.from_bytes(rec[i:i+2], 'little')
+                            if ch in (10, 13):
+                                u_txt.append('\n')
+                                i += 2
+                            elif ch in (1,2,3,4,5,6,7,8,9,11,12,14,15,16,17,18,21,22,23):
+                                i += 16
+                            elif ch >= 32:
+                                u_txt.append(chr(ch))
+                                i += 2
+                            else:
+                                i += 2
+                        line = "".join(u_txt).strip()
+                        if line:
+                            chunks.append(line)
+                    pos += size
+        if not chunks and ole.exists('PrvText'):
+            chunks.append(ole.openstream('PrvText').read().decode('utf-16-le', errors='ignore'))
+        ole.close()
+        return "\n".join(chunks)
+    except Exception:
+        return ""
+
+def parse_hwp_expense_text(full_text, fallback_month=None):
+    """구형 .hwp 텍스트 추출본에서 타이핑한 금액·프로그램명·참여이용자만 추출"""
+    by_month = {}
+    if not full_text:
+        return by_month
+    cur_m = fallback_month
+    lines = [re.sub(r'\s+', ' ', ln).strip() for ln in full_text.splitlines() if ln.strip()]
+    buf, seq = [], 0
+
+    def flush():
+        nonlocal buf, seq
+        if not buf or not cur_m:
+            buf = []
+            return
+        item = extract_fields_from_paras(buf, seq)
+        if item and (item['amount'] > 0 or item['program_name']):
+            item['month'] = cur_m
+            by_month.setdefault(cur_m, []).append(item)
+            seq += 1
+        buf = []
+
+    for ln in lines:
+        m_cov = re.search(r'202\d\s*[/.\-]\s*(1[0-2]|0?[1-9])\s*[/.\-]\s*0?1\s*~', ln)
+        if m_cov:
+            flush()
+            cur_m = int(m_cov.group(1))
+            continue
+        if re.match(r'^금액\s*금\s*', ln) and buf:
+            flush()
+        elif re.match(r'^1\.\s*내\s*역', ln) and any(re.match(r'^[56]\.', x) for x in buf):
+            flush()
+        buf.append(ln)
+    flush()
+    return by_month
+
+def load_hwp_expense_folder_or_file(path, log_fn=None):
+    merged = {}
+    if not path or not os.path.exists(path):
+        return merged
+
+    if os.path.isdir(path):
+        files = []
+        for root_d, _, fnames in os.walk(path):
+            for fn in sorted(fnames):
+                if fn.startswith('~$'):
+                    continue
+                if fn.lower().endswith(('.hwpx', '.hwp')):
+                    files.append(os.path.join(root_d, fn))
+    else:
+        files = [path] if path.lower().endswith(('.hwpx', '.hwp')) else []
+
+    if not files:
+        return merged
+
+    def sort_key(fp):
+        fn = os.path.basename(fp)
+        m_fn = re.search(r'(?<!\d)(1[0-2]|0?[1-9])월', fn)
+        return (int(m_fn.group(1)) if m_fn else 99, fn)
+
+    files.sort(key=sort_key)
+    hwp_com = None
+    try:
+        for fp in files:
+            fn = os.path.basename(fp)
+            m_fn = re.search(r'(?<!\d)(1[0-2]|0?[1-9])월', fn) or re.search(r'202\d[.\-_ ](1[0-2]|0?[1-9])(?!\d)', fn)
+            fb_m = int(m_fn.group(1)) if m_fn else None
+
+            if fp.lower().endswith('.hwpx'):
+                try:
+                    cover, parsed = parse_hwpx_expense_file(fp, fallback_month=fb_m)
+                    for mm, lst in parsed.items():
+                        merged.setdefault(mm, []).extend(lst)
+                        s_amt = sum(x['amount'] for x in lst)
+                        if log_fn:
+                            cov_tot = cover.get('total_amount')
+                            diff_msg = f" (참고: 표지 총액 {cov_tot:,}원과 차이 {cov_tot - s_amt:,}원)" if (cov_tot is not None and s_amt != cov_tot) else ""
+                            log_fn(f"  📄 [{fn}] → {mm}월 본문 텍스트 {len(lst)}건 인식 (합계 {s_amt:,}원){diff_msg}")
+                except Exception as e:
+                    if log_fn:
+                        log_fn(f"  ⚠️ HWPX 읽기 경고 [{fn}]: {e}")
+            else:
+                txt = extract_text_from_hwp_ole(fp)
+                if (not txt or len(txt) < 30) and HAS_WIN32:
+                    try:
+                        if hwp_com is None:
+                            pythoncom.CoInitialize()
+                            try:
+                                hwp_com = win32.gencache.EnsureDispatch("HWPFrame.HwpObject")
+                            except Exception:
+                                hwp_com = win32.Dispatch("HWPFrame.HwpObject")
+                            hwp_com.RegisterModule("FilePathCheckDLL", "SecurityModule")
+                            try:
+                                hwp_com.SetMessageBoxMode(0x00011111)
+                            except Exception:
+                                pass
+                            try:
+                                hwp_com.XHwpWindows.Item(0).Visible = False
+                            except Exception:
+                                pass
+                        try:
+                            hwp_com.Open(os.path.abspath(fp))
+                        except Exception:
+                            hwp_com.Open(os.path.abspath(fp), "", "")
+                        txt = hwp_com.GetTextFile("TEXT", "") or ""
+                        try:
+                            hwp_com.Clear(1)
+                        except Exception:
+                            pass
+                    except Exception as e:
+                        if log_fn:
+                            log_fn(f"  ⚠️ HWP 읽기 경고 [{fn}]: {e}")
+                if txt:
+                    parsed = parse_hwp_expense_text(txt, fallback_month=fb_m)
+                    for mm, lst in parsed.items():
+                        merged.setdefault(mm, []).extend(lst)
+                        if log_fn:
+                            s_amt = sum(x['amount'] for x in lst)
+                            log_fn(f"  📄 [{fn}] → {mm}월 본문 텍스트 {len(lst)}건 인식 (HWP, 합계 {s_amt:,}원)")
+                elif log_fn:
+                    log_fn(f"  ⚠️ [{fn}] HWP 텍스트 추출 실패 — .hwpx 저장 후 다시 시도 권장")
+    finally:
+        if hwp_com is not None:
+            try:
+                hwp_com.Quit()
+            except Exception:
+                pass
+            try:
+                pythoncom.CoUninitialize()
+            except Exception:
+                pass
+    return merged
+
+# ==================== 안전교육 엑셀 파서 & 기록지 시간 슬라이싱 ====================
+safety_years = {}
+
+
+def load_safety_education_excel(path, exp_year=2026):
+    safety_map, summary_cnt = {}, 0
+    if not path or not os.path.exists(path):
+        return safety_map, summary_cnt
+
+    wb = safe_load_wb(path, data_only=True)
+    ws = None
+    for s in wb.sheetnames:
+        if '안전교육' in s and '일정' in s:
+            ws = wb[s]
+            break
+    if ws is None:
+        ws = wb.worksheets[0]
+
+    hdr_r, col_map = None, {}
+    for r in range(1, min(11, ws.max_row + 1)):
+        row_txts = [re.sub(r'\s+', '', str(ws.cell(r, c).value or '')) for c in range(1, min(25, ws.max_column + 1))]
+        if any('날짜' in t or '일자' in t for t in row_txts) and any('참여' in t or '이용자' in t or '대상자' in t for t in row_txts):
+            hdr_r = r
+            for c_idx, t in enumerate(row_txts, 1):
+                if t in ('날짜', '일자', '교육일자', '실시일자'): col_map['date'] = c_idx
+                elif '시작시간' in t or t == '시작': col_map['start'] = c_idx
+                elif '종료시간' in t or t == '종료': col_map['end'] = c_idx
+                elif '시간구간' in t or t == '시간': col_map['range'] = c_idx
+                elif '교육명' in t or '프로그램명' in t: col_map['edu'] = c_idx
+                elif '기입문구' in t: col_map['label'] = c_idx
+                elif any(k in t for k in ('참여_이용자', '참여이용자', '참여자', '이용자', '대상자')): col_map['parts'] = c_idx
+            break
+
+    if hdr_r is None or 'date' not in col_map or 'parts' not in col_map:
+        return safety_map, 0
+
+    for r in range(hdr_r + 1, ws.max_row + 1):
+        d_raw = ws.cell(r, col_map['date']).value
+        if d_raw is None:
+            continue
+        d_str = parse_excel_date(d_raw, exp_year)
+        m_dt = re.match(r'^(\d{4})-(\d{2})-(\d{2})$', d_str)
+        if not m_dt:
+            continue
+        yy, mm, dd = int(m_dt.group(1)), int(m_dt.group(2)), int(m_dt.group(3))
+
+        st_s = parse_excel_time(ws.cell(r, col_map['start']).value) if 'start' in col_map else ""
+        ed_s = parse_excel_time(ws.cell(r, col_map['end']).value) if 'end' in col_map else ""
+        if (not st_s or not ed_s) and 'range' in col_map:
+            rng_s = str(ws.cell(r, col_map['range']).value or '').strip()
+            m_rng = re.search(r'(\d{1,2}:\d{2})\s*[~\-]\s*(\d{1,2}:\d{2})', rng_s)
+            if m_rng:
+                st_s, ed_s = m_rng.group(1), m_rng.group(2)
+
+        s_min, e_min = parse_hhmm_to_min(st_s), parse_hhmm_to_min(ed_s)
+        if s_min is None or e_min is None or e_min <= s_min:
+            continue
+
+        edu_raw = str(ws.cell(r, col_map['edu']).value or '').strip() if 'edu' in col_map else ""
+        lbl_raw = str(ws.cell(r, col_map['label']).value or '').strip() if 'label' in col_map else ""
+        if edu_raw:
+            safe_lbl = edu_raw if edu_raw.startswith('안전교육') else f"안전교육-{edu_raw}"
+        elif lbl_raw:
+            safe_lbl = re.sub(r'^\d{1,2}:\d{2}\s*[~\-]\s*\d{1,2}:\d{2}\s*', '', lbl_raw).strip()
+            if not safe_lbl.startswith('안전교육'):
+                safe_lbl = f"안전교육-{safe_lbl}"
+        else:
+            safe_lbl = "안전교육"
+
+        p_raw = str(ws.cell(r, col_map['parts']).value or '').strip()
+        if not p_raw or p_raw.lower() == 'nan':
+            continue
+        for nm in [x.strip() for x in re.split(r'[,/·;\n]+', p_raw) if x.strip()]:
+            safety_map.setdefault((mm, dd, nm), []).append((s_min, e_min, safe_lbl))
+            safety_years.setdefault((mm, dd, nm), set()).add(yy)
+            summary_cnt += 1
+
+    return safety_map, summary_cnt
+
+def _calc_overlap_mins(segs, ws, we):
+    """segs=[(s,e,lbl), ...] 와 [ws, we] 구간 사이의 총 겹침 분(minute) 계산"""
+    return sum(max(0, min(pe, we) - max(ps, ws)) for ps, pe, _ in segs)
+
+def _calc_range_overlap_mins(ranges, ws, we):
+    """ranges=[(s,e), ...] 와 [ws, we] 구간 사이의 총 겹침 분 계산"""
+    return sum(max(0, min(re_m, we) - max(rs_m, ws)) for rs_m, re_m in ranges)
+
+def _overlay_safety_segment(prog_segs, safe_s, safe_e, safe_lbl):
+    new_prog, ov_total = [], 0
+    for ps, pe, lbl in prog_segs:
+        if pe <= safe_s or ps >= safe_e:
+            new_prog.append((ps, pe, lbl))
+        else:
+            ov_s, ov_e = max(ps, safe_s), min(pe, safe_e)
+            if ps < safe_s:
+                new_prog.append((ps, safe_s, lbl))
+            new_prog.append((ov_s, ov_e, safe_lbl))
+            ov_total += (ov_e - ov_s)
+            if pe > safe_e:
+                new_prog.append((safe_e, pe, lbl))
+    return sorted(new_prog, key=lambda x: (x[0], x[1])), ov_total
+
+def apply_safety_to_acts(acts, child_name, month_num, day_num, safety_map, log_fn=None, free_ranges=None):
+    """
+    ★ v6 안전교육 반영 규칙:
+      - 같은 날 안전교육이 1건이면 해당 시간 그대로 반영 (예: 15:30~16:30 안전교육-자연재해 및 감염병).
+      - 같은 날 안전교육이 2건 이상이고 총 시간이 60분을 초과하면(예: 15:00~16:00 / 16:00~17:00),
+        그룹(활동시간, 송영 제외)과 겹치는 1시간 구간을 찾아 주제별로 균등 분할(2건 → 30분+30분)해 기입!
+        · 예: 15:00~16:00 겹침 → 15:00~15:30 안전교육-감염병 / 15:30~16:00 안전교육-범죄
+        · 60분 모두 겹치는 후보가 여러 개면 ① 원래 빈(자유/연장) 시간 → ② 비고정 프로그램 시간 → ③ 이른 시간 순 선택.
+      - 이미 30분+30분 등 합계 60분 이하로 입력된 경우는 재축소하지 않고 그대로 반영.
+    """
+    evts = sorted(safety_map.get((month_num, day_num, child_name), []), key=lambda x: (x[0], x[1]))
+    if not evts or not acts:
+        return acts
+
+    song_segs, prog_segs = [], []
+    for a in acts:
+        m = re.match(r'^(\d{1,2}:\d{2})~(\d{1,2}:\d{2})\s+(.*)$', str(a).strip())
+        if not m:
+            continue
+        s_m, e_m, lbl = parse_hhmm_to_min(m.group(1)), parse_hhmm_to_min(m.group(2)), m.group(3).strip()
+        (song_segs if '송영서비스' in lbl else prog_segs).append((s_m, e_m, lbl))
+
+    if not prog_segs:
+        if log_fn:
+            log_fn(f"  ⚠️ [{month_num}월 {day_num}일] {child_name}: 활동시간(송영 제외)이 없어 안전교육 생략")
+        return acts
+
+    total_raw_mins = sum(max(0, e - s) for s, e, _ in evts)
+
+    # 같은 날 2건 이상 & 합계 60분 초과 -> 겹치는 1시간(최대 60분) 안에 균등 분할(2건: 30분+30분)
+    if len(evts) >= 2 and total_raw_mins > 60:
+        # 후보 60분 구간 수집: 각 이벤트 시간대 + 전체 연속 범위 내 30분 간격 60분 창
+        cand_wins = []
+        seen_w = set()
+        def _add_win(ws_m, we_m):
+            if we_m - ws_m == 60 and (ws_m, we_m) not in seen_w:
+                seen_w.add((ws_m, we_m))
+                cand_wins.append((ws_m, we_m))
+
+        for es, ee, _ in evts:
+            if ee - es >= 60:
+                _add_win(es, es + 60)
+        u_min, u_max = min(s for s, _, _ in evts), max(e for _, e, _ in evts)
+        if u_max - u_min >= 60:
+            for ws_m in range(u_min, u_max - 60 + 1, 30):
+                _add_win(ws_m, ws_m + 60)
+        # 혹시 60분 미만 단일 이벤트만 중복 입력된 경우 등 방어
+        if not cand_wins:
+            _add_win(u_min, u_min + 60)
+
+        non_fixed_ranges = [(ps, pe) for ps, pe, lbl in prog_segs if not is_fixed_prog(lbl)]
+        scored = []
+        for ws_m, we_m in cand_wins:
+            ov = _calc_overlap_mins(prog_segs, ws_m, we_m)
+            if ov <= 0:
+                continue
+            free_ov = _calc_range_overlap_mins(free_ranges or [], ws_m, we_m)
+            nf_ov = _calc_range_overlap_mins(non_fixed_ranges, ws_m, we_m)
+            # 이벤트 시작과 일치하는 정각 창 우선 (보조 타이브레이커)
+            is_evt_start = 1 if any(ws_m == es for es, _, _ in evts) else 0
+            # 우선순위: 1) 최대 겹침(60분) 2) 원래 자유/연장시간 겹침 3) 비고정 정규시간 겹침 4) 이벤트 시작 정렬 5) 이른 시간
+            scored.append(((ov, free_ov, nf_ov, is_evt_start, -ws_m), ws_m, we_m, ov))
+
+        if not scored:
+            if log_fn:
+                rng_txt = " / ".join(f"{fmt_min(s)}~{fmt_min(e)}" for s, e, _ in evts)
+                log_fn(f"  ⚠️ [{month_num}월 {day_num}일] {child_name}: 안전교육({rng_txt})이 활동시간과 겹치지 않아 생략")
+            return acts
+
+        scored.sort(key=lambda x: x[0], reverse=True)
+        _, win_s, win_e, win_ov = scored[0]
+
+        # 선택된 [win_s, win_e] 내 실제 활동(송영 제외)과 겹치는 분 단위 구간 추출
+        ov_blocks = []
+        for ps, pe, _ in sorted(prog_segs, key=lambda x: (x[0], x[1])):
+            os_m, oe_m = max(ps, win_s), min(pe, win_e)
+            if oe_m > os_m:
+                if ov_blocks and os_m <= ov_blocks[-1][1]:
+                    ov_blocks[-1] = (ov_blocks[-1][0], max(ov_blocks[-1][1], oe_m))
+                else:
+                    ov_blocks.append((os_m, oe_m))
+
+        n_ev = len(evts)
+        # 각 이벤트에 균등 분배 (2건 & 60분 -> 정확히 30분 + 30분)
+        base_q, rem_q = divmod(win_ov, n_ev)
+        # 실제 ov_blocks 위에서 순서대로 소비
+        blk_idx, blk_pos = 0, ov_blocks[0][0]
+        split_evts = []
+        for idx_e, (_, _, safe_lbl) in enumerate(evts):
+            need = base_q + (rem_q if idx_e == n_ev - 1 else 0)
+            while need > 0 and blk_idx < len(ov_blocks):
+                avail = ov_blocks[blk_idx][1] - blk_pos
+                if avail <= 0:
+                    blk_idx += 1
+                    if blk_idx < len(ov_blocks):
+                        blk_pos = ov_blocks[blk_idx][0]
+                    continue
+                take = min(need, avail)
+                split_evts.append((blk_pos, blk_pos + take, safe_lbl))
+                blk_pos += take
+                need -= take
+
+        for ss, se, slbl in split_evts:
+            prog_segs, _ = _overlay_safety_segment(prog_segs, ss, se, slbl)
+
+        if log_fn:
+            desc = " / ".join(f"{fmt_min(ss)}~{fmt_min(se)} {slbl}" for ss, se, slbl in split_evts)
+            log_fn(f"  ℹ️ [{month_num}월 {day_num}일] {child_name}: 안전교육 {n_ev}종 {base_q}분 등분 반영 → {desc}")
+    else:
+        for safe_s, safe_e, safe_lbl in evts:
+            new_prog, ov_total = _overlay_safety_segment(prog_segs, safe_s, safe_e, safe_lbl)
+            if ov_total == 0:
+                if log_fn:
+                    log_fn(f"  ⚠️ [{month_num}월 {day_num}일] {child_name}: 안전교육({fmt_min(safe_s)}~{fmt_min(safe_e)})이 활동시간과 겹치지 않아 생략")
+            else:
+                if ov_total < (safe_e - safe_s) and log_fn:
+                    log_fn(f"  ℹ️ [{month_num}월 {day_num}일] {child_name}: 안전교육({fmt_min(safe_s)}~{fmt_min(safe_e)}) 중 활동시간 내 {ov_total}분 반영")
+                prog_segs = new_prog
+
+    combined = sorted(song_segs + prog_segs, key=lambda x: (x[0], x[1]))
+    return [f"{fmt_min(s)}~{fmt_min(e)} {lbl}" for s, e, lbl in combined]
+
+# ==================== 시간표 매칭 & 바우처 출석 기반 영수증 배정 ====================
+_음력휴일 = {
+    2025: [(1, 28), (1, 29), (1, 30), (5, 5), (10, 5), (10, 6), (10, 7)],
+    2026: [(2, 16), (2, 17), (2, 18), (5, 24), (9, 24), (9, 25), (9, 26)],
+    2027: [(2, 6), (2, 7), (2, 8), (5, 13), (9, 14), (9, 15), (9, 16)],
+    2028: [(1, 26), (1, 27), (1, 28), (5, 2), (10, 2), (10, 3), (10, 4)],
+    2029: [(2, 12), (2, 13), (2, 14), (5, 20), (9, 21), (9, 22), (9, 23)],
+    2030: [(2, 2), (2, 3), (2, 4), (5, 9), (9, 11), (9, 12), (9, 13)],
+}
+_선거일 = {2026: [(6, 3)], 2028: [(4, 12)], 2030: [(6, 12)]}
+
+
+def _휴일_전체(y):
+    """★ 고침: 그해 공휴일 전체(대체공휴일 포함). 2026년부터 노동절(5/1)·제헌절(7/17) 포함."""
+    고정 = [(1, 1), (3, 1), (5, 5), (6, 6), (8, 15), (10, 3), (10, 9), (12, 25)]
+    if y >= 2026:
+        고정 += [(5, 1), (7, 17)]
+    날 = {datetime.date(y, mm, dd) for mm, dd in 고정}
+    음력 = [datetime.date(y, mm, dd) for mm, dd in _음력휴일.get(y, [])]
+    날 |= set(음력)
+    날 |= {datetime.date(y, mm, dd) for mm, dd in _선거일.get(y, [])}
+    for t in 추가_휴일:
+        try:
+            p = [int(x) for x in re.findall(r'\d+', str(t))]
+            dd_ = datetime.date(p[0], p[1], p[2]) if len(p) == 3 else datetime.date(y, p[0], p[1])
+            if dd_.year == y:
+                날.add(dd_)
+        except Exception:
+            pass
+    # 대체공휴일: 국경일·어린이날·부처님오신날·성탄절·노동절·제헌절이 토/일, 설·추석은 일요일이거나 다른 휴일과 겹칠 때
+    대상 = {datetime.date(y, mm, dd) for mm, dd in 고정 if (mm, dd) not in ((1, 1), (6, 6))}
+    if _음력휴일.get(y):
+        대상.add(datetime.date(y, *_음력휴일[y][3]))
+    더 = set()
+    for d0 in sorted(대상):
+        if d0.weekday() >= 5:
+            더.add(d0)
+    설추 = 음력[:3] + 음력[4:7] if len(음력) >= 7 else []
+    for 묶음 in (설추[:3], 설추[3:]):
+        for d0 in 묶음:
+            if d0.weekday() == 6 or any(d0 == x for x in (날 - set(묶음))):
+                더.add(d0)
+    for d0 in sorted(더):
+        n = d0 + datetime.timedelta(days=1)
+        while n.weekday() >= 5 or n in 날:
+            n += datetime.timedelta(days=1)
+        날.add(n)
+    return 날
+
+
+def get_korean_holidays(y, m):
+    return {d.day for d in _휴일_전체(y) if d.month == m}
+
+def get_week_idx_from_day(d, wr):
+    if wr:
+        # ★ 고침: '11/30~12/4' 처럼 달을 넘는 주는 이번 달 1일부터로 봐요 (예전엔 둘째 주 활동이 들어갔어요)
+        wr = {w: ((1, ed) if sd > ed and d <= ed else ((sd, 31) if sd > ed else (sd, ed))) for w, (sd, ed) in wr.items()}
+        sw = sorted(wr.items(), key=lambda x: x[1][0])
+        for w, (sd, ed) in sw:
+            if sd <= d <= ed:
+                return w
+        for w, (sd, ed) in sw:
+            if sd <= d <= ed + 2:
+                return w
+        return sw[0][0] if d < sw[0][1][0] else sw[-1][0]
+    return min(5, (d - 1) // 7 + 1)
+
+def build_sched_entries(y, m, h_sched, sat_map, wk_rng):
+    out, hols = [], get_korean_holidays(y, m)
+    for d in range(1, calendar.monthrange(y, m)[1] + 1):
+        if d in hols:
+            continue
+        dow = get_safe_dow(y, m, d)
+        if dow == '일':
+            continue
+        wi = get_week_idx_from_day(d, wk_rng)
+        if dow == '토':
+            if sat_map.get(wi):
+                out.append({'day': d, 'dow': dow, 'w_idx': wi, 'hr': 10, 'full': f"외부활동-{norm_sat_title(sat_map[wi])}", 'sat': True})
+        else:
+            seen_act = set()
+            for (h, sd, sw), raw in sorted(h_sched.items()):
+                if sd == dow and sw == wi and raw:
+                    full_a = norm_weekday_act(raw, d)
+                    if (h, full_a) not in seen_act:
+                        seen_act.add((h, full_a))
+                        out.append({'day': d, 'dow': dow, 'w_idx': wi, 'hr': h, 'full': full_a, 'sat': False})
+    return out
+
+def resolve_broad_prog(prog, e_date, e_time, y, m, entries_after, entries_day, wk_rng_after, wk_rng_day):
+    if not prog:
+        return prog, set()
+    prog = normalize_program_label(prog)
+    if is_non_program_expense(prog):
+        return prog, set()
+    if is_animal_mediated(prog):
+        all_e = entries_after + entries_day
+        return "동물매개(강사비)", {e['day'] for e in all_e if any(k in e['full'] for k in ('동물매개', '동물친구교실'))}
+
+    t_flt = parse_time_to_float(e_time)
+    use_day = is_daytime_slot(t_flt) and bool(entries_day)
+    entries = entries_day if use_day else entries_after
+    wk_rng = wk_rng_day if use_day else wk_rng_after
+
+    core = re.sub(r'[-:\s]+$', '', re.sub(r'(재료비|프로그램비|재료|구매|구입|활동비|입장료|관람료|체험비|사전예약|사전예매|예매|결제)', '', prog)).strip()
+    core = normalize_program_label(core)
+    max_d = calendar.monthrange(y, m)[1]
+    dm = re.search(r'(\d{4})-(\d{1,2})-(\d{1,2})', str(e_date))
+    ref_d = (max(1, min(int(dm.group(3)), max_d)) if int(dm.group(2)) == m else (1 if (int(dm.group(1)), int(dm.group(2))) < (y, m) else max_d)) if dm else 1
+    ref_w = get_week_idx_from_day(ref_d, wk_rng)
+    tm = re.search(r'(\d{1,2}):\d{2}', str(e_time))
+    ref_hr = int(tm.group(1)) if tm else None
+
+    if core in ('신체활동-볼링장(협)', '스포츠활동-볼링장(협)'):
+        cb = [e for e in entries if any(k in e['full'] for k in ('신체활동', '스포츠활동', '스포츠', '볼링'))]
+        if not cb:
+            return core, ({ref_d} if dm and int(dm.group(2)) == m else set())
+        sd = [e for e in cb if e['day'] == ref_d]
+        if sd: return sd[0]['full'], {sd[0]['day']}
+        wk = [e for e in cb if e['w_idx'] == ref_w]
+        if wk: return wk[0]['full'], {e['day'] for e in wk}
+        cb.sort(key=lambda e: abs(e['day'] - ref_d))
+        return cb[0]['full'], {cb[0]['day']}
+
+    if '-' in core and core.split('-', 1)[1].strip():
+        det = core.split('-', 1)[1].strip()
+        all_e = entries_after + entries_day
+        return core, {e['day'] for e in all_e if det in e['full'] or core in e['full']}
+
+    rules = [
+        (('토요외부', '토요일외부', '토요체험', '토요일체험'), ('외부활동',), True),
+        (('요리활동', '요리', '쿠킹', '베이킹'), ('요리활동', '요리', '쿠킹', '베이킹', '점심한끼', '핑거푸드', '썸머푸드'), False),
+        (('나눔요리',), ('나눔요리', '요리'), False),
+        (('외부활동', '외부', '외부체험', '체험활동', '현장체험'), ('외부', '체험', '관람', '견학', '나들이', '키자니아', '장보기'), False),
+        (('과학활동', '과학'), ('과학',), False),
+        (('예술활동', '예술'), ('예술',), False),
+        (('일상생활활동', '일상생활'), ('일상생활', '자립생활', '환경정리'), False),
+        (('음악활동', '음악'), ('음악', '코러스'), False),
+        (('계절활동', '계절'), ('계절',), False),
+        (('미술활동', '미술', '공예활동', '공예'), ('미술', '공예', '만들기', '종이접기', '창작'), False),
+        (('체육활동', '체육', '특수체육'), ('신체', '스포츠', '체육', '운동', '볼링', '방송댄스', '체력단련'), False),
+        (('지역사회탐방', '탐방', '맛집탐방'), ('지역사회탐방', '탐방', '맛집', '커뮤니티', '장보기'), False),
+    ]
+    kws, sat_only = None, False
+    for trg, t_kws, s_only in rules:
+        if core in trg:
+            kws, sat_only = t_kws, s_only
+            break
+    if not kws:
+        return prog, {e['day'] for e in entries if core and core in e['full']}
+
+    cands = [e for e in entries if (not sat_only or e['sat']) and any(k in e['full'] for k in kws)]
+    if not cands and use_day:
+        cands = [e for e in entries_after if (not sat_only or e['sat']) and any(k in e['full'] for k in kws)]
+    if not cands:
+        return prog, set()
+    sd = [e for e in cands if e['day'] == ref_d]
+    if sd:
+        if ref_hr is not None:
+            sd.sort(key=lambda e: abs((e['hr'] or 15) - ref_hr))
+        return sd[0]['full'], {sd[0]['day']}
+    for grp in (
+        sorted([e for e in cands if e['w_idx'] == ref_w and e['day'] >= ref_d], key=lambda e: e['day'] - ref_d),
+        sorted([e for e in cands if 0 < e['day'] - ref_d <= 5], key=lambda e: e['day'] - ref_d),
+        sorted([e for e in cands if e['w_idx'] == ref_w], key=lambda e: abs(e['day'] - ref_d)),
+        sorted(cands, key=lambda e: abs(e['day'] - ref_d)),
+    ):
+        if grp:
+            ch, tw = grp[0]['full'], grp[0]['w_idx']
+            return ch, {e['day'] for e in cands if e['w_idx'] == tw and e['full'] == ch}
+    return prog, set()
+
+def compute_start_hr(ps, pe, hrs, song_h):
+    """
+    활동 시작시간 계산 (반환값: 송영 포함 시작시각 shr; 실제 활동 시작시각 = shr + song_h).
+    ★ 14:45~15:00 사이 시작 결제는 활동 시작을 15:00으로 고정 취급 (송영은 활동 전 배치).
+    """
+    if ps:
+        p_min = ps[2] * 60 + ps[3]
+        if (14 * 60 + 45) <= p_min <= (15 * 60):
+            return 15.0 - float(song_h)
+    if pe:
+        eh = float(pe[2]) if pe[3] <= 15 else (pe[2] + 0.5 if pe[3] <= 45 else pe[2] + 1.0)
+        return eh - (hrs + song_h)
+    if ps:
+        return float(ps[2]) if ps[3] <= 15 else (ps[2] + 0.5 if ps[3] <= 50 else ps[2] + 1.0)
+    return 15.0
+
+def build_voucher_activity_index(rows, kw, m):
+    active_st, active_st_kids, active_hr_kids, active_day_kids = {}, {}, {}, {}
+    by_kid = {}
+    for r in rows:
+        by_kid.setdefault(r['대상자명'], []).append(r)
+    for ch_s, cdf in by_kid.items():
+        song_d = {}
+        for r in cdf:
+            if '송영' in r['서비스유형']:
+                p = parse_dt(r['시작시간(월/일/분)'])
+                if p and p[0] == m:
+                    song_d[p[1]] = _num(r['서비스 제공시간 합계'])
+        rows_by_day = {}
+        for row in cdf:
+            if kw not in row['서비스유형']:
+                continue
+            ps = parse_dt(row['시작시간(월/일/분)'])
+            if not ps or ps[0] != m:
+                continue
+            rows_by_day.setdefault(ps[1], []).append((ps, row))
+        for d, d_items in sorted(rows_by_day.items()):
+            d_items.sort(key=lambda x: (x[0][2], x[0][3]))
+            prev_act_end = None
+            sh_all = song_d.get(d, 0.0)
+            for idx_ri, (ps, row) in enumerate(d_items):
+                pe = parse_dt(row.get('종료시간(월/일/분)', ''))
+                hrs = _num(row['서비스 제공시간 합계'])
+                st = str(row['제공인력명']).strip()
+                sh = sh_all if idx_ri == 0 else 0.0
+                active_day_kids.setdefault(d, set()).add(ch_s)
+                shr = compute_start_hr(ps, pe, hrs, sh)
+                if prev_act_end is not None and (shr + sh) < prev_act_end:
+                    shr = prev_act_end - sh
+                curr, rem = float(shr + sh), float(hrs)
+                prev_act_end = round(curr + rem, 2)
+                _g1 = 0
+                while rem > 0 and _g1 < 48:
+                    _g1 += 1
+                    hi = int(curr)
+                    step = min(rem, (hi + 1.0) - curr)
+                    if step <= 0:
+                        break
+                    active_st.setdefault((d, hi), [])
+                    if st not in active_st[(d, hi)]:
+                        active_st[(d, hi)].append(st)
+                    active_st_kids.setdefault((d, hi, st), set()).add(ch_s)
+                    active_hr_kids.setdefault((d, hi), set()).add(ch_s)
+                    curr, rem = round(curr + step, 2), round(rem - step, 2)
+    return active_st, active_st_kids, active_hr_kids, active_day_kids
+
+def match_excel_rows_with_hwp_text(excel_candidates, hwp_month_items, known_names, active_hr_kids, active_day_kids):
+    """
+    지출청구서 엑셀(날짜·시간·금액) ↔ 한글파일 타이핑 텍스트(금액·프로그램명·참여이용자) 최적 1:1 매칭.
+    이미지 정보 없이 금액·프로그램명 유사도·바우처 출석 인원 일치도로 판별.
+    """
+    matched_map = {}
+    if not excel_candidates or not hwp_month_items:
+        return matched_map
+
+    pairs_by_excel = {}
+    for ei, ex in enumerate(excel_candidates):
+        amt = ex['amount']
+        if amt <= 0:
+            continue
+        r_day, r_hr = ex['receipt_day'], ex['receipt_hr']
+        ex_prog, ex_parts, ex_on = ex['raw_p'], ex['p_ex'], ex['is_online']
+        ex_kids = {nm for nm in known_names if nm in ex_parts}
+        v_hr_kids = set()
+        if r_day is not None and r_hr is not None:
+            v_hr_kids = set(active_hr_kids.get((r_day, r_hr), set()))
+            if not v_hr_kids:
+                v_hr_kids = set(active_hr_kids.get((r_day, r_hr - 1), set())) | set(active_hr_kids.get((r_day, r_hr + 1), set()))
+        v_day_kids = set(active_day_kids.get(r_day, set())) if r_day is not None else set()
+
+        cands = []
+        for hj, it in enumerate(hwp_month_items):
+            if it.get('amount', 0) != amt:
+                continue
+            hw_prog = it.get('program_name', '')
+            hw_parts = it.get('participants', '')
+            hw_kids = {nm for nm in known_names if nm in hw_parts}
+
+            score = calc_prog_similarity(ex_prog, hw_prog) * 1.5
+            if ex_kids and hw_kids:
+                ov_ex = len(ex_kids & hw_kids)
+                score += 15.0 * (ov_ex / max(len(ex_kids), len(hw_kids)))
+            if not ex_on and r_day is not None and hw_kids:
+                if v_hr_kids:
+                    ov_hr = len(hw_kids & v_hr_kids)
+                    score += 8.0 * (ov_hr / len(hw_kids)) + 0.5 * ov_hr
+                if v_day_kids:
+                    ov_dy = len(hw_kids & v_day_kids)
+                    score += 4.0 * (ov_dy / len(hw_kids))
+                if v_day_kids and len(hw_kids & v_day_kids) == 0:
+                    score -= 6.0
+            if ex_on and it.get('is_material'):
+                score += 2.0
+            score -= abs(ei - hj) * 0.001
+            cands.append((hj, score))
+
+        if cands:
+            pairs_by_excel[ei] = sorted(cands, key=lambda x: -x[1])
+
+    used_hwp = set()
+    order = sorted(pairs_by_excel.keys(), key=lambda ei: (len(pairs_by_excel[ei]), -pairs_by_excel[ei][0][1], ei))
+    for pass_num in (1, 2):
+        for ei in order:
+            if ei in matched_map:
+                continue
+            avail = [(hj, sc) for hj, sc in pairs_by_excel[ei] if hj not in used_hwp]
+            if not avail:
+                continue
+            if pass_num == 1:
+                if len(avail) == 1 or (avail[0][1] - avail[1][1] >= 1.5):
+                    sel_hj = avail[0][0]
+                    matched_map[ei] = hwp_month_items[sel_hj]
+                    used_hwp.add(sel_hj)
+            else:
+                sel_hj = avail[0][0]
+                matched_map[ei] = hwp_month_items[sel_hj]
+                used_hwp.add(sel_hj)
+
+    return matched_map
+
+def assign_receipts_by_participants_and_staff(vdf, kw, y, m, rows, h_sched_after, h_sched_day, wk_rng_after, wk_rng_day):
+    active_st, active_st_kids, _, _ = build_voucher_activity_index(vdf, kw, m)
+    st_ov, sat_ov = {}, {}
+    child_ov, sat_child_ov = {}, {}
+
+    slots = {}
+    for r in rows:
+        if r.get('is_online') or r.get('is_non_prog') or r.get('skip_record') or not r.get('program_name'):
+            continue
+        if is_non_program_expense(r.get('program_name')) or is_animal_mediated(r.get('program_name')):
+            continue
+        rd, rh = r.get('receipt_day'), r.get('receipt_hr')
+        if rd is None:
+            continue
+        if get_safe_dow(y, m, rd) == '토':
+            if not r.get('is_store') and r['program_name'] not in ('외부활동', '토요일 외부활동'):
+                title = norm_sat_title(r['program_name'])
+                if r.get('pref_kids'):
+                    for nm in r['pref_kids']:
+                        sat_child_ov[(rd, nm)] = title
+                else:
+                    sat_ov[rd] = title
+            continue
+        if rh is not None:
+            slots.setdefault((rd, rh), []).append(r)
+
+    def pick_best_staffs(d, hr, staffs, pref_kids):
+        if not pref_kids:
+            return sorted(staffs)   # ★ 고침: 무작위 대신 항상 같은 순서
+        return sorted(staffs, key=lambda st: -len(active_st_kids.get((d, hr, st), set()) & pref_kids))
+
+    for (d, hr), recs in slots.items():
+        staffs = list(active_st.get((d, hr), []))
+        if not staffs:
+            continue
+
+        recs_with_kids = [r for r in recs if r.get('pref_kids')]
+        recs_no_kids = [r for r in recs if not r.get('pref_kids')]
+
+        if recs_with_kids:
+            for rr in sorted(recs_with_kids, key=lambda r: (0 if '(협)' in r['program_name'] else 1, 0 if not r.get('is_store') else 1)):
+                for nm in rr['pref_kids']:
+                    child_ov.setdefault((d, hr, nm), rr['program_name'])
+
+        if not recs_no_kids:
+            continue
+
+        dow = get_safe_dow(y, m, d)
+        if hr < 15 and h_sched_day:
+            wi = get_week_idx_from_day(d, wk_rng_day)
+            s_act = norm_weekday_act(h_sched_day.get((hr, dow, wi), ''), d)
+        else:
+            wi = get_week_idx_from_day(d, wk_rng_after)
+            s_act = norm_weekday_act(h_sched_after.get((hr, dow, wi), ''), d)
+        is_sched_coop = '(협)' in s_act
+
+        coop_recs = [r for r in recs_no_kids if '(협)' in r['program_name']]
+        other_recs = [r for r in recs_no_kids if '(협)' not in r['program_name']]
+
+        if (is_sched_coop or coop_recs) and other_recs:
+            used_st = set()
+            if len(staffs) == 1:
+                st_ov[(d, hr, staffs[0])] = other_recs[0]['program_name']
+            else:
+                for rr in other_recs:
+                    avail = [s for s in staffs if s not in used_st]
+                    if len(avail) <= 1:
+                        break
+                    chosen = pick_best_staffs(d, hr, avail, set())[0]
+                    st_ov[(d, hr, chosen)] = rr['program_name']
+                    used_st.add(chosen)
+                coop_prog = coop_recs[0]['program_name'] if coop_recs else s_act
+                for st in staffs:
+                    if st not in used_st:
+                        st_ov[(d, hr, st)] = coop_prog
+            continue
+
+        if coop_recs and not other_recs:
+            for st in staffs:
+                st_ov[(d, hr, st)] = coop_recs[0]['program_name']
+            continue
+
+        ext_main = [r for r in other_recs if not r.get('is_store') and r['program_name'].startswith('외부활동-')]
+        store_recs = [r for r in other_recs if r.get('is_store')]
+        if s_act.startswith('외부활동-') and ext_main:
+            if store_recs and len(staffs) >= 2:
+                used_st = set()
+                for sr in store_recs:
+                    avail = [s for s in staffs if s not in used_st]
+                    if len(avail) <= 1:
+                        break
+                    chosen = pick_best_staffs(d, hr, avail, set())[0]
+                    st_ov[(d, hr, chosen)] = sr['program_name']
+                    used_st.add(chosen)
+                for st in staffs:
+                    if st not in used_st:
+                        st_ov[(d, hr, st)] = ext_main[0]['program_name']
+            else:
+                for st in staffs:
+                    st_ov[(d, hr, st)] = ext_main[0]['program_name']
+            continue
+
+        if len(other_recs) == 1:
+            for st in staffs:
+                st_ov[(d, hr, st)] = other_recs[0]['program_name']
+            continue
+
+        main_recs = [r for r in other_recs if not r.get('is_store')]
+        if main_recs and store_recs and len(staffs) >= 2:
+            used_st = set()
+            for sr in store_recs:
+                avail = [s for s in staffs if s not in used_st]
+                if len(avail) <= 1:
+                    break
+                chosen = pick_best_staffs(d, hr, avail, set())[0]
+                st_ov[(d, hr, chosen)] = sr['program_name']
+                used_st.add(chosen)
+            rem_st = [s for s in staffs if s not in used_st]
+            for idx_s, st in enumerate(rem_st):
+                st_ov[(d, hr, st)] = main_recs[idx_s % len(main_recs)]['program_name']
+        else:
+            st_ordered = pick_best_staffs(d, hr, staffs, set())
+            for idx_s, st in enumerate(st_ordered):
+                st_ov[(d, hr, st)] = other_recs[idx_s % len(other_recs)]['program_name']
+
+    return st_ov, sat_ov, child_ov, sat_child_ov
+
+# ==================== 바우처 / 시간표 표준화 ====================
+def last_wkday(y, m):
+    for d in range(calendar.monthrange(y, m)[1], 0, -1):
+        if datetime.date(y, m, d).weekday() < 5:
+            return datetime.date(y, m, d)
+    return datetime.date(y, m, 1)
+
+def date_str_fmt(dt):
+    return f"{dt.year}.{dt.month}.{dt.day}. ({['월', '화', '수', '목', '금'][dt.weekday()]})"
+
+def cell_merged(ws, r, c):
+    cl = ws.cell(r, c)
+    if cl.value is not None and str(cl.value).strip() != '':
+        return str(cl.value).strip()
+    for rng in ws.merged_cells.ranges:
+        if cl.coordinate in rng:
+            v = ws.cell(rng.min_row, rng.min_col).value
+            if v is not None:
+                return str(v).strip()
+    return ""
+
+def parse_single_schedule_ws(ws, is_weekly=False):
+    hs, sm, wr = {}, {}, {}
+    if not ws:
+        return hs, sm, wr
+
+    ign_vals = {'nan', 'none', 'x', '-', '없음', '휴무', '휴관', '휴원', '신정(휴원)', '설날(휴무)', '휴무(대체공휴일)', '대체공휴일', '한글날', '휴무(추석)'}
+    ign_sat = ign_vals | {'토', '토요일', '토요일 외부활동', '토요외부활동'}
+
+    dcols, scol = {}, None
+    for r in range(1, 5):
+        for c in range(1, 10):
+            v = str(ws.cell(r, c).value or '').strip()
+            for d in ('월', '화', '수', '목', '금'):
+                if v == d or v.startswith(f"{d}요일") or re.match(rf'^{d}\s*\(', v):
+                    dcols[d] = c
+            if v == '토' or v.startswith('토요일') or re.match(r'^토\s*\(', v):
+                scol = c
+    if not dcols:
+        dcols = {'월': 2, '화': 3, '수': 4, '목': 5, '금': 6} if is_weekly else {'월': 3, '화': 4, '수': 5, '목': 6, '금': 7}
+
+    if any(re.search(r'\d+/\d+~\d+/\d+', cell_merged(ws, r, 1)) for r in range(1, 10)):
+        block_idx, inch, trow = 0, False, 1
+        for r in range(1, ws.max_row + 1):
+            md = re.findall(r'(\d+)/(\d+)', cell_merged(ws, r, 1))
+            if len(md) >= 2:
+                if not inch:
+                    inch = True
+                    block_idx += 1
+                    trow = r - 1
+                sd, ed = int(md[0][1]), int(md[1][1])
+                wi = next((k for k, v in wr.items() if v[0] == sd), len(wr) + 1)
+                wr[wi] = (sd, ed)
+                if scol:
+                    sv = cell_merged(ws, r, scol).replace('\n', ' ').strip()
+                    if sv and sv.lower() not in ign_sat:
+                        sm[wi] = norm_sat_title(sv)
+
+                target_hrs = ([9, 10, 11, 12] if block_idx == 1 else [13, 14]) if is_weekly else [14 + block_idx]
+
+                for dow, c in dcols.items():
+                    det = cell_merged(ws, r, c)
+                    if det and det.strip().lower() not in ign_vals and not any(k in det for k in ('휴무', '휴원', '대체공휴일', '한글날')):
+                        th = cell_merged(ws, trow, c)
+                        dc = det.replace('\n', ' ').strip()
+                        if th and th.lower() not in ign_vals and th != det:
+                            tc = th.replace('\n', ' ').strip()
+                            act_txt = clean_sched_text(dc) if dc.startswith(tc) else normalize_program_label(f"{tc}-{dc}")
+                        else:
+                            act_txt = clean_sched_text(det)
+                        for h_slot in target_hrs:
+                            hs[(h_slot, dow, wi)] = act_txt
+            else:
+                inch = False
+    return hs, sm, wr
+
+def load_dual_schedules(path, m=None):
+    hs_after, sm_after, wr_after, sn_after = {}, {}, {}, ""
+    hs_day, sm_day, wr_day, sn_day = {}, {}, {}, ""
+    rm = {}
+    if not path or not os.path.exists(path):
+        return hs_after, sm_after, wr_after, sn_after, hs_day, sm_day, wr_day, sn_day, rm
+
+    try:
+        wb = safe_load_wb(path, data_only=True)
+        ws_a = wb[find_month_sheet(wb.sheetnames, m, 'after')] if (m and find_month_sheet(wb.sheetnames, m, 'after')) else None
+        if not ws_a:
+            for s in wb.sheetnames:
+                if any(k in s for k in ('시간표', 'Sheet2', '일정', '프로그램')) and '주간' not in s:
+                    ws_a = wb[s]
+                    break
+        if not ws_a and wb.sheetnames:
+            ws_a = wb.worksheets[0]
+
+        if ws_a:
+            sn_after = ws_a.title
+            hs_after, sm_after, wr_after = parse_single_schedule_ws(ws_a, is_weekly=False)
+
+        ws_d_name = find_month_sheet(wb.sheetnames, m, 'day') if m else None
+        if ws_d_name:
+            ws_d = wb[ws_d_name]
+            sn_day = ws_d.title
+            hs_day, sm_day, wr_day = parse_single_schedule_ws(ws_d, is_weekly=True)
+
+        rs = [wb[s] for s in wb.sheetnames if '요구사항' in s]
+        if rs:
+            for r in range(2, rs[0].max_row + 1):
+                dv, rt = str(rs[0].cell(r, 1).value or '').strip(), str(rs[0].cell(r, 4).value or '').strip()
+                if dv and rt and rt not in ('nan', 'None'):
+                    rm.setdefault(dv, []).append(rt)
+    except Exception as e:
+        print(f"시간표 로드 경고: {e}")
+
+    return hs_after, sm_after, wr_after, sn_after, hs_day, sm_day, wr_day, sn_day, rm
+
+thin_s = Side(style='thin', color='000000')
+grid_bd = Border(left=thin_s, right=thin_s, top=thin_s, bottom=thin_s)
+FILLERS = ["지역사회탐방-어린이대공원", "자율활동-퍼즐", "자율활동-보드게임", "자율활동-문제집"]
+
+def is_true_ext_outing(lbl):
+    """진짜 평일 외부활동(나들이·박물관·눈썰매장 등) 판별. 외부강사/협/협력/볼링/체력단련(외부)/실내/지역사회탐방 제외."""
+    if not lbl:
+        return False
+    if any(k in lbl for k in ('송영', '안전교육', '외부강사', '전문강사', '강사', '(협)', '(협력)', '협력', '볼링', '체력단련(외부)', '지역사회탐방', '자율활동', '(실내)')):
+        return False
+    return lbl.startswith(('외부활동', '외부체험', '체험활동(외부)')) or bool(re.search(r'\(외부\)', lbl))
+
+def is_fixed_prog(lbl):
+    """연장하지 않고 고정해야 하는 프로그램(송영·안전교육·외부/전문강사·협력·볼링·동물매개·특수음악·자율·단순매장)."""
+    if not lbl:
+        return True
+    fixed_kws = ('송영', '안전교육', '(협)', '(협력)', '협력', '볼링', '외부강사', '전문강사', '강사', '동물매개', '개인맞춤', '피아노', '난타', '합창', '음악감각', '자율활동')
+    if any(k in lbl for k in fixed_kws):
+        return True
+    if any(lbl == f"지역사회탐방-{s}" for s in ('마트', '다이소', '편의점', '어린이대공원')):
+        return True
+    return False
+
+def is_ext_like_indoor_avoid(lbl):
+    """연장 후보 중 실내 정규프로그램보다 후순위로 둘 장보기·지역사회탐방 계열."""
+    return any(k in str(lbl) for k in ('장보기', '지역사회탐방', '알뜰쇼핑'))
+
+def build_acts_meta(d, dow, s_hr, tot_h, hs_after, sm_after, wr_after, hs_day, wr_day, staff="", ch_name="", st_ov=None, sat_ov=None, child_ov=None, sat_child_ov=None):
+    """시간표·영수증·기본필러 출처 메타데이터를 유지한 채 활동 구간 리스트 생성."""
+    use_day = is_daytime_slot(s_hr) and bool(hs_day)
+    hs = hs_day if use_day else hs_after
+    wr = wr_day if use_day else wr_after
+    wi = get_week_idx_from_day(d, wr)
+
+    if dow == '토':
+        et = (sat_child_ov or {}).get((d, ch_name)) or (sat_ov or {}).get(d) or norm_sat_title(sm_after.get(wi, '주말 체험활동'))
+        return [{'s': float(s_hr), 'e': float(s_hr + tot_h), 'lbl': f"외부활동-{et}", 'is_filler': False, 'is_song': False, 'from_rcpt': False, 'use_day': use_day, 'wi': wi}]
+
+    m15 = hs.get((15, dow, wi)) if (not use_day and s_hr >= 16.0) else None
+    if m15 and is_fixed_prog(norm_weekday_act(m15, d)):
+        m15 = None   # ★ 고침: 외부강사·협력 같은 고정 수업은 시간을 옮겨 쓰지 않음
+    seed = sum(ord(c) for c in str(staff))
+    out, curr, rem = [], float(s_hr), float(tot_h)
+    _g2 = 0
+    while rem > 0 and _g2 < 48:
+        _g2 += 1
+        hi = int(curr)
+        step = min(rem, (hi + 1.0) - curr)
+        if step <= 0:
+            break
+        lookup_hi = 15 if (not use_day and hi == 14) else hi
+        is_filler, from_rcpt = False, False
+        if child_ov and (d, hi, ch_name) in child_ov:
+            an = norm_weekday_act(child_ov[(d, hi, ch_name)], d, seed)
+            from_rcpt = True
+        elif child_ov and (d, lookup_hi, ch_name) in child_ov:
+            an = norm_weekday_act(child_ov[(d, lookup_hi, ch_name)], d, seed)
+            from_rcpt = True
+        elif st_ov and (d, hi, staff) in st_ov:
+            an = norm_weekday_act(st_ov[(d, hi, staff)], d, seed)
+            from_rcpt = True
+        elif st_ov and (d, lookup_hi, staff) in st_ov:
+            an = norm_weekday_act(st_ov[(d, lookup_hi, staff)], d, seed)
+            from_rcpt = True
+        elif hs.get((lookup_hi, dow, wi)):
+            an = norm_weekday_act(hs.get((lookup_hi, dow, wi)), d, seed)
+        elif lookup_hi == 17 and m15:
+            an = norm_weekday_act(m15, d, seed)
+        else:
+            an = FILLERS[(d + seed + hi) % len(FILLERS)]
+            is_filler = True
+        out.append({'s': round(curr, 4), 'e': round(curr + step, 4), 'lbl': an, 'is_filler': is_filler, 'is_song': False, 'from_rcpt': from_rcpt, 'use_day': use_day, 'wi': wi})
+        curr, rem = round(curr + step, 2), round(rem - step, 2)
+    return out
+
+def refine_weekday_segs(segs, dow, d, hs_after, wr_after, hs_day, wr_day, staff="", max_extra_per_prog=2.0):
+    """
+    ★ v5 평일 활동 병합 규칙 (안전교육 슬라이싱 전, 송영 제외 구간에 적용):
+      1) 평일에 진짜 외부활동(외부활동/외부체험/체험활동(외부)/(외부))이 있으면
+         그 날의 빈(필러) 시간을 모두 가장 가까운 외부활동으로 통째로 합침.
+         (단, 볼링·외부강사·별도 정규 프로그램·영수증 지정 활동은 보호)
+      2) 평일 외부활동이 없을 때 1시간씩 쪼개지는 자율활동/어린이대공원 필러 대신,
+         그 날의 정규 프로그램(고정 강사·협·볼링 제외)을 종목당 최대 +2시간까지 먼저 연장하고
+         연속 구간을 깔끔하게 묶어 자율활동 비중을 최소화.
+         실내 정규프로그램을 장보기/지역사회탐방보다 우선 연장하며, 불가피한 잔여 자율활동도 1개 연속 블록으로 병합.
+    """
+    if dow == '토' or not segs:
+        return segs
+
+    songs = [dict(x) for x in segs if x['is_song']]
+    progs = sorted([dict(x) for x in segs if not x['is_song']], key=lambda x: (x['s'], x['e']))
+    if not progs:
+        return segs
+
+    # 규칙 1: 평일 외부활동 통짜 통합
+    ext_segs = [x for x in progs if not x['is_filler'] and is_true_ext_outing(x['lbl'])]
+    if ext_segs:
+        for x in progs:
+            if x['is_filler']:
+                nearest = min(ext_segs, key=lambda es: min(abs(es['e'] - x['s']), abs(x['e'] - es['s'])))
+                x['lbl'] = nearest['lbl']
+                x['is_filler'] = False
+        return sorted(songs + progs, key=lambda x: (x['s'], x['e']))
+
+    # 규칙 2: 정규 프로그램 연장 & 자율활동 최소화
+    if not any(x['is_filler'] for x in progs):
+        return sorted(songs + progs, key=lambda x: (x['s'], x['e']))
+
+    ext_pool = []
+    for x in progs:
+        if not x['is_filler'] and not x['from_rcpt'] and not is_fixed_prog(x['lbl']):
+            if x['lbl'] not in ext_pool:
+                ext_pool.append(x['lbl'])
+
+    # 지각 등원(예: 17:00~19:00)으로 후보가 0~1개뿐이면 당일 시간표의 다른 연장가능 정규프로그램도 후보에 보강
+    ref = progs[0]
+    use_day = ref['use_day']
+    hs = hs_day if use_day else hs_after
+    wr = wr_day if use_day else wr_after
+    wi = get_week_idx_from_day(d, wr)
+    hrs_check = (9, 13) if use_day else (15, 16)
+    seed = sum(ord(c) for c in str(staff))
+    if len(ext_pool) < 2:
+        for hh in hrs_check:
+            raw = hs.get((hh, dow, wi))
+            if raw:
+                an = norm_weekday_act(raw, d, seed)
+                if not is_fixed_prog(an) and an not in ext_pool:
+                    # 당일 시간표에서 본인 체류 이전/직후 정규프로그램을 추가 (예: 금 17~19 등원 -> 과학+디지털 모두 배정)
+                    if (not ext_pool) or (not use_day and ref['s'] >= 16.5):
+                        ext_pool.append(an)
+
+    extra_used = {lbl: 0.0 for lbl in ext_pool}
+
+    def is_anchor(x):
+        return (not x['is_filler']) and (x['from_rcpt'] or is_fixed_prog(x['lbl']))
+
+    runs, cur_run = [], []
+    for x in progs:
+        if is_anchor(x):
+            if cur_run:
+                runs.append(('flex', cur_run))
+                cur_run = []
+            runs.append(('anchor', [x]))
+        else:
+            if cur_run and abs(x['s'] - cur_run[-1]['e']) > 1e-6:
+                runs.append(('flex', cur_run))
+                cur_run = []
+            cur_run.append(x)
+    if cur_run:
+        runs.append(('flex', cur_run))
+
+    fallback_lbl = ["자율활동-보드게임", "자율활동-퍼즐", "자율활동-문제집"][(d + seed) % 3]
+
+    out_progs = []
+    for rtype, ritems in runs:
+        if rtype == 'anchor' or not any(x['is_filler'] for x in ritems):
+            out_progs.extend(ritems)
+            continue
+
+        run_ext = []
+        for x in ritems:
+            if not x['is_filler'] and x['lbl'] in ext_pool and x['lbl'] not in run_ext:
+                run_ext.append(x['lbl'])
+        cand_order = list(run_ext)
+        for lbl in ext_pool:
+            if lbl not in cand_order:
+                cand_order.append(lbl)
+
+        run_prog_dur = {}
+        for x in ritems:
+            if not x['is_filler']:
+                run_prog_dur[x['lbl']] = round(run_prog_dur.get(x['lbl'], 0.0) + (x['e'] - x['s']), 2)
+        rem_filler = round(sum(x['e'] - x['s'] for x in ritems if x['is_filler']), 2)
+
+        # 지각 등원(run에 1개만 있고 ext_pool에 다른 정규가 있는 경우): 먼저 신규 정규프로그램에 기본 1h씩 배정
+        add_dur = {lbl: 0.0 for lbl in cand_order}
+        for lbl in cand_order:
+            if rem_filler <= 1e-6:
+                break
+            if lbl not in run_ext and run_prog_dur.get(lbl, 0.0) == 0.0:
+                take = round(min(1.0, rem_filler), 2)
+                add_dur[lbl] = round(add_dur[lbl] + take, 2)
+                rem_filler = round(rem_filler - take, 2)
+
+        # 잔여 필러를 실내 정규프로그램 우선으로 라운드 로빈 연장 (종목당 추가 최대 +2h)
+        _guard = 0
+        while rem_filler > 1e-6 and cand_order and _guard < 40:
+            _guard += 1
+            elig = [lbl for lbl in cand_order if (max_extra_per_prog is None or extra_used[lbl] < max_extra_per_prog - 1e-6)]
+            if not elig:
+                break
+            indoor_elig = [lbl for lbl in elig if not is_ext_like_indoor_avoid(lbl)]
+            # 실내 종목이 +1h 이내 여유가 있으면 실내 우선, 그 외 전체에서 가장 덜 늘린 종목 선택
+            pool_pick = indoor_elig if (indoor_elig and any(extra_used[l] < 1.0 - 1e-6 for l in indoor_elig)) else (
+                indoor_elig if (indoor_elig and min(extra_used[l] for l in indoor_elig) <= min(extra_used[l] for l in elig) + 1.0 - 1e-6) else elig
+            )
+            pick = min(pool_pick, key=lambda l: (round(extra_used[l], 2), cand_order.index(l)))
+            cap_left = 99.0 if max_extra_per_prog is None else (max_extra_per_prog - extra_used[pick])
+            take = round(min(1.0, rem_filler, cap_left), 2)
+            add_dur[pick] = round(add_dur[pick] + take, 2)
+            extra_used[pick] = round(extra_used[pick] + take, 2)
+            rem_filler = round(rem_filler - take, 2)
+
+        ordered_blocks, seen = [], set()
+        for lbl in run_ext:
+            d_tot = round(run_prog_dur.get(lbl, 0.0) + add_dur.get(lbl, 0.0), 2)
+            if d_tot > 0:
+                ordered_blocks.append((lbl, d_tot))
+                seen.add(lbl)
+        for lbl in cand_order:
+            if lbl not in seen and add_dur.get(lbl, 0.0) > 0:
+                ordered_blocks.append((lbl, round(add_dur[lbl], 2)))
+                seen.add(lbl)
+        if rem_filler > 1e-6:
+            ordered_blocks.append((fallback_lbl, round(rem_filler, 2)))
+
+        t_cur = ritems[0]['s']
+        for lbl, d_tot in ordered_blocks:
+            out_progs.append({
+                's': round(t_cur, 4), 'e': round(t_cur + d_tot, 4), 'lbl': lbl,
+                'is_filler': (lbl == fallback_lbl and rem_filler > 1e-6),
+                'is_song': False, 'from_rcpt': False,
+                'use_day': ritems[0]['use_day'], 'wi': ritems[0]['wi'],
+            })
+            t_cur = round(t_cur + d_tot, 2)
+
+    return sorted(songs + out_progs, key=lambda x: (x['s'], x['e']))
+
+def build_acts(d, dow, s_hr, tot_h, hs_after, sm_after, wr_after, hs_day, wr_day, staff="", ch_name="", st_ov=None, sat_ov=None, child_ov=None, sat_child_ov=None):
+    segs = build_acts_meta(d, dow, s_hr, tot_h, hs_after, sm_after, wr_after, hs_day, wr_day, staff, ch_name, st_ov, sat_ov, child_ov, sat_child_ov)
+    segs = refine_weekday_segs(segs, dow, d, hs_after, wr_after, hs_day, wr_day, staff=staff)
+    return [f"{fmt_hr(x['s'])}~{fmt_hr(x['e'])} {x['lbl']}" for x in segs]
+
+def merge_acts(acts):
+    if not acts:
+        return []
+    def sort_key(a):
+        mm = re.match(r'^(\d{1,2}):(\d{2})~', str(a).strip())
+        return (int(mm.group(1)) * 60 + int(mm.group(2))) if mm else 9999
+    acts = sorted(acts, key=sort_key)
+    m0 = re.match(r'(\d{1,2}:\d{2})~(\d{1,2}:\d{2})\s+(.*)', acts[0])
+    if not m0:
+        return acts
+    cs, ce, cd = m0.groups()
+    cd = strip_session_number(cd)
+    res = []
+    for a in acts[1:]:
+        m = re.match(r'(\d{1,2}:\d{2})~(\d{1,2}:\d{2})\s+(.*)', a)
+        if not m:
+            res.append(f"{cs}~{ce} {cd}")
+            cs, ce, cd = "", "", strip_session_number(a)
+            continue
+        s, e, d = m.groups()
+        d_clean = strip_session_number(d)
+        if d_clean.strip() == cd.strip() and s == ce:
+            ce = e
+        else:
+            res.append(f"{cs}~{ce} {cd}")
+            cs, ce, cd = s, e, d_clean
+    res.append(f"{cs}~{ce} {cd}" if cs and ce else cd)
+    return res
+
+def calc_wrapped_lines(text, max_visual_width=36):
+    if not text:
+        return 1
+    total = 0
+    for para in str(text).split('\n'):
+        vw = sum(2 if ord(ch) > 127 else 1 for ch in para)
+        total += max(1, math.ceil(vw / float(max_visual_width)))
+    return total
+
+def generate_month_record_plan_wb(wb_tpl, m, yr, base_svc, base_hrs, children):
+    ws_t = wb_tpl.worksheets[1] if len(wb_tpl.worksheets) >= 2 else wb_tpl.active
+    wb_o = openpyxl.Workbook()
+    wb_o.remove(wb_o.active)
+
+    h_cnt, sr0 = 9, 10
+    cw = {'A': 6, 'B': 7, 'C': 12, 'D': 16, 'E': 16, 'F': 16, 'G': 16, 'H': 16, 'I': 16, 'J': 16, 'K': 16, 'L': 8, 'M': 8, 'N': 8, 'O': 8}
+    s_rich = CellRichText(
+        TextBlock(InlineFont(rFont="맑은 고딕", sz=13, b=True), "송영서비스 "),
+        TextBlock(InlineFont(rFont="맑은 고딕", sz=11, b=False), "(월 급여시간의 최대 20%)"),
+    )
+
+    for cd in children:
+        for is_plan in (True, False):
+            ws = wb_o.create_sheet(title=f"{cd['name']}_{'계획서' if is_plan else '기록지'}")
+
+            def sset(co, val):
+                try:
+                    ws[co] = val
+                except AttributeError:
+                    for rng in ws.merged_cells.ranges:
+                        if co in rng:
+                            ws.cell(rng.min_row, rng.min_col).value = val
+                            break
+
+            ws.page_setup.orientation = ws.ORIENTATION_PORTRAIT
+            ws.page_setup.paperSize = ws.PAPERSIZE_A4
+            ws.sheet_properties.pageSetUpPr.fitToPage = True
+            ws.page_setup.fitToWidth, ws.page_setup.fitToHeight = 1, 0
+            ws.page_margins.left = 0.25
+            ws.page_margins.right = 0.25
+            ws.page_margins.top = 0.35
+            ws.page_margins.bottom = 0.35
+            ws.page_margins.header = 0.15
+            ws.page_margins.footer = 0.15
+            ws.print_options.horizontalCentered = True
+
+            for col, w in cw.items():
+                ws.column_dimensions[col].width = w
+
+            for r in range(1, h_cnt + 1):
+                ws.row_dimensions[r].height = ws_t.row_dimensions[r].height or 30.0
+                for c in range(1, 16):
+                    sc = ws_t.cell(r, c)
+                    dc = ws.cell(r, c, value=sc.value)
+                    if sc.has_style:
+                        dc.font = copy(sc.font)
+                        dc.border = copy(sc.border)
+                        dc.fill = copy(sc.fill)
+                        dc.number_format = sc.number_format
+                        dc.alignment = copy(sc.alignment)
+
+            for rng in ws_t.merged_cells.ranges:
+                if rng.max_row <= h_cnt:
+                    ws.merge_cells(str(rng))
+
+            sum_r = sr0 + len(cd['records'])
+            dv_dt = cd['plan_date_obj'] if is_plan else cd['rec_date_obj']
+            dv = date_str_fmt(dv_dt)
+            subs = ", ".join(sorted({s for r in cd['records'] for s in (r.get('all_staff') or [r['staff']]) if s and s != cd['primary_staff']}))
+
+            sset("A1", f"{base_svc} ( {m} )월   {'■' if is_plan else '□'}활동계획서   {'□' if is_plan else '■'}활동기록지")
+            sset("D2", cd['primary_staff'])
+            sset("J2", dv)
+            sset("D3", cd['name'])
+            sset("L3", f"{base_hrs}시간")
+            sset("D4", "(제공인력)")
+            sset("E4", cd['primary_staff'])
+            sset("F4", "(대체인력)")
+            sset("G4", subs)
+            sset("D5", f"□ 월 {base_hrs}시간")
+            sset("D6", f"월 (  {cd['act_hours']:g}  )시간")
+            sset("D7", "")
+            sset("H7", s_rich)
+
+            for rr_i, cl_l in ((4, 'L'), (5, 'M'), (6, 'N'), (7, 'O')):
+                sset(f"J{rr_i}", f"=({cl_l}{sum_r})")
+                sset(f"L{rr_i}", f"=$J${rr_i}/{base_hrs}")
+                ws[f"L{rr_i}"].number_format = "0.0%"
+
+            sset("J8", "=SUM(J4:K7)")
+            sset("L8", "=SUM(L4:L7)")
+            ws["J8"].font = Font(name="맑은 고딕", size=13, bold=True)
+            ws["L8"].font = Font(name="맑은 고딕", size=13, bold=True)
+            ws["L8"].number_format = "0.0%"
+
+            li = len(cd['records']) - 1
+            rq = (f"요구사항: {cd['req_txt']}" if cd['req_txt'] else "요구사항:") if not is_plan else ""
+
+            for idx, rec in enumerate(cd['records']):
+                rn = sr0 + idx
+                act_s = "\n".join(rec['acts']) if rec['acts'] else ""
+                # ★ 계획서에는 개별특이사항·소급사유·요구사항 미기재 (활동기록지에만 기재)
+                if is_plan:
+                    ns = ""
+                else:
+                    ns = rec['note'] or ""
+                    if idx == li and rq:
+                        ns = f"{ns}\n{rq}" if ns else rq
+
+                lc_act = calc_wrapped_lines(act_s, max_visual_width=36) if act_s else 1
+                lc_note = calc_wrapped_lines(ns, max_visual_width=24) if ns else 1
+                ws.row_dimensions[rn].height = max(max(lc_act, lc_note) * 20.5 + 12.0, 44.0)
+
+                for mr in (f"D{rn}:F{rn}", f"G{rn}:I{rn}", f"J{rn}:K{rn}"):
+                    ws.merge_cells(mr)
+                ws[f"A{rn}"], ws[f"B{rn}"], ws[f"C{rn}"] = rec['day'], rec['dow'], rec['staff']
+                ws[f"D{rn}"], ws[f"G{rn}"], ws[f"J{rn}"] = act_s, ("" if is_plan else act_s), ("" if is_plan else ns)
+                ws[f"L{rn}"], ws[f"M{rn}"], ws[f"N{rn}"], ws[f"O{rn}"] = fmt_h(rec['in_h']), fmt_h(rec['ext_h']), fmt_h(rec['coop_h']), fmt_h(rec['song_h'])
+
+                for c in range(1, 16):
+                    cl = ws.cell(rn, c)
+                    cl.font = Font(name="맑은 고딕", size=12.5)
+                    cl.border = grid_bd
+                    cl.alignment = Alignment(horizontal="left" if 4 <= c <= 9 else "center", vertical="center", wrap_text=(4 <= c <= 11))
+
+            ws.row_dimensions[sum_r].height = 28.0
+            ws.merge_cells(f"A{sum_r}:K{sum_r}")
+            sset(f"A{sum_r}", "합계")
+            for cl_l in ('L', 'M', 'N', 'O'):
+                sset(f"{cl_l}{sum_r}", f"=SUM({cl_l}{sr0}:{cl_l}{sum_r-1})")
+            for c in range(1, 16):
+                cl = ws.cell(sum_r, c)
+                cl.font = Font(name="맑은 고딕", size=13, bold=True)
+                cl.border = grid_bd
+                cl.alignment = Alignment(horizontal="center", vertical="center")
+
+            foots = [
+                (26.0, "※  협력기관  이용  프로그램은  구분이  가능하도록  프로그램 옆에 (협) 표시를 해야 합니다.", "left", 11, False),
+                (26.0, "※  활동계획 변경 시 특이사항 란에 기재해야 합니다. (이용자 불참, 제공인력 변경, 프로그램 변경 등)", "left", 11, False),
+                (30.0, "제공기관으로부터 월별 활동계획을 안내받았으며, 그에 따라 활동이 진행되었음을 확인합니다.", "center", 12, True),
+                (28.0, f"{dv_dt.year}년    {dv_dt.month}월    {dv_dt.day}일      ", "right", 11.5, False),
+                (30.0, "제공기관 명      재활상담복지센터  (인)      ", "right", 11.5, False),
+                (28.0, f"이용자(혹은 보호자)명    {cd['name']}  (인)      ", "right", 11.5, False),
+                (18.0, "210㎜ × 297㎜[백상지 80g/㎡(재활용품)]", "right", 8.5, False),
+            ]
+            for fi, (hp, tx, al, fz, ib) in enumerate(foots, 1):
+                fn = sum_r + fi
+                ws.row_dimensions[fn].height = hp
+                ws.merge_cells(f"A{fn}:O{fn}")
+                sset(f"A{fn}", tx)
+                for c in range(1, 16):
+                    ws.cell(fn, c).alignment = Alignment(horizontal=al, vertical="center")
+                    ws.cell(fn, c).font = Font(name="맑은 고딕", size=fz, bold=ib)
+
+    return wb_o
+
+
+# ==================== 파일 알아보기 ====================
+def _머리줄(ws, n=10):
+    out = []
+    for r in range(1, min(n, ws.max_row or 1) + 1):
+        out.append([re.sub(r'[\s_/\(\)]', '', str(ws.cell(r, c).value or '')) for c in range(1, min(30, (ws.max_column or 1)) + 1)])
+    return out
+
+
+def _줄에_있음(row, keys):
+    return any(any(k == t or k in t for k in keys) for t in row if t)
+
+
+def 파일_분류(폴더='.'):
+    out = dict(바우처=None, 시간표=None, 안전교육=None, 지출엑셀=[], 카드내역=[], 한글=[], 사진=[], 모름=[])
+    for fn in sorted(os.listdir(폴더)):
+        p = os.path.join(폴더, fn)
+        low = fn.lower()
+        if fn.startswith(('~$', '_')) or fn == '지점설정.txt' or os.path.isdir(p):
+            continue
+        if low.endswith(('.jpg', '.jpeg', '.png')):
+            out['사진'].append(p); continue
+        if low.endswith(('.hwpx', '.hwp')):
+            out['한글'].append(p); continue
+        if not low.endswith(('.xlsx', '.xlsm')):
+            out['모름'].append(fn); continue
+        try:
+            wb = safe_load_wb(p, read_only=False, data_only=True)
+        except Exception:
+            out['모름'].append(fn); continue
+        names = wb.sheetnames
+        종류 = None
+        if any('안전교육' in s for s in names):
+            종류 = '안전교육'
+        elif any(re.search(r'\d+월\s*\((방과후|주간)\)', s) for s in names) or any('요구사항' in s for s in names):
+            종류 = '시간표'
+        else:
+            for ws in wb.worksheets[:14]:
+                for row in _머리줄(ws):
+                    if _줄에_있음(row, ('대상자명', '대상자', '수급자명')) and _줄에_있음(row, ('제공인력', '제공인력명')) and _줄에_있음(row, ('서비스', '시작시간', '시작')):
+                        종류 = '바우처'
+                    elif _줄에_있음(row, ('금액', '결제금액', '지출금액', '청구금액')) and _줄에_있음(row, ('프로그램명', '프로그램', '활동명')):
+                        종류 = 종류 or '지출엑셀'
+                    elif _줄에_있음(row, ('가맹점', '가맹점명', '이용처', '사용처', '거래내용', '적요', '내용', '거래처')) and _줄에_있음(row, ('금액', '이용금액', '승인금액', '출금', '출금액', '찾으신금액', '결제금액')):
+                        종류 = 종류 or '카드내역'
+                    if 종류 == '바우처':
+                        break
+                if 종류 == '바우처':
+                    break
+            if not 종류:
+                for ws in wb.worksheets[:3]:
+                    if any(re.search(r'\d+/\d+~\d+/\d+', str(ws.cell(r, 1).value or '')) for r in range(1, 30)):
+                        종류 = '시간표'; break
+        if 종류 in ('바우처', '시간표', '안전교육'):
+            if out[종류] is None:
+                out[종류] = p
+            else:
+                out['모름'].append(fn)
+        elif 종류:
+            out[종류].append(p)
+        else:
+            out['모름'].append(fn)
+    return out
+
+
+# ==================== 바우처 읽기 (판다스 없이) ====================
+def _컬럼_이름(c):
+    if c in ('대상자명', '대상자', '이용자명', '이용자', '수급자명', '수급자', '아동명', '성명', '이름'): return '대상자명'
+    if c in ('제공인력명', '제공인력', '담당인력', '제공자명', '제공자', '인력명', '교사명', '선생님'): return '제공인력명'
+    if c in ('서비스유형', '서비스구분', '서비스명', '사업유형', '결제유형', '바우처유형', '서비스'): return '서비스유형'
+    if any(k in c for k in ('시작시간', '시작일시', '결제시작', '서비스시작', '시작')): return '시작시간(월/일/분)'
+    if any(k in c for k in ('종료시간', '종료일시', '결제종료', '서비스종료', '종료')): return '종료시간(월/일/분)'
+    if any(k in c for k in ('제공시간합계', '제공시간', '시간합계', '서비스시간', '이용시간', '서비스제공시간', '총제공시간', '결제시간', '인정시간')): return '서비스 제공시간 합계'
+    if any(k in c for k in ('소급사유', '소급결제사유', '소급내용', '일괄결제사유', '일괄결제', '결제사유', '예외사유', '사유', '비고', '특이사항')): return '#사유'
+    if any(k in c for k in ('반납구분', '반납상태', '반납여부', '취소구분', '취소여부')): return '반납구분'
+    if any(k in c for k in ('결제구분', '결제형태', '결제방식', '승인구분')): return '결제구분'
+    if c in ('순번', '번호', 'No', 'NO', 'no', '일련번호'): return '순번'
+    return None
+
+
+def 바우처_읽기(path, m):
+    """그달 시트를 읽어 v7의 standardize_billing_df 와 같은 모양(행 목록)으로 돌려줘요"""
+    wb = safe_load_wb(path, data_only=True)
+    sn = find_month_sheet(wb.sheetnames, m)
+    if not sn:
+        return None, False
+    ws = wb[sn]
+    hdr_r, cols = None, {}
+    for r in range(1, min(12, ws.max_row) + 1):
+        cm = {}
+        for c in range(1, ws.max_column + 1):
+            k = _컬럼_이름(re.sub(r'[\s_/\(\)]', '', str(ws.cell(r, c).value or '')))
+            if k:
+                if k == '#사유':
+                    cm.setdefault(k, []).append(c)
+                else:
+                    cm[k] = c
+        if '대상자명' in cm and ('시작시간(월/일/분)' in cm):
+            hdr_r, cols = r, cm
+            break
+    if hdr_r is None:
+        return None, False
+    is_j = False
+    rows = []
+    for r in range(hdr_r + 1, ws.max_row + 1):
+        vals = {k: ws.cell(r, c).value for k, c in cols.items() if k != '#사유'}
+        if all(v in (None, '') for v in vals.values()):
+            continue
+        for c in range(1, ws.max_column + 1):
+            if '주간활동' in str(ws.cell(r, c).value or ''):
+                is_j = True
+        why = []
+        for c in cols.get('#사유', []):
+            v = str(ws.cell(r, c).value or '').strip()
+            if v and v.lower() not in ('nan', 'none', '-', '해당없음') and v not in why:
+                why.append(v)
+        row = {k: ('' if v is None else v) for k, v in vals.items()}
+        row['일괄결제(사유)'] = '\n'.join(why)
+        row.setdefault('종료시간(월/일/분)', row.get('시작시간(월/일/분)', ''))
+        row.setdefault('결제구분', '정상결제')
+        row.setdefault('반납구분', '')
+        row['_서비스칸'] = '서비스유형' in cols
+        rows.append(row)
+    base_svc = '주간활동서비스' if is_j else '방과후활동서비스'
+    has_rec = any(str(r.get('서비스유형', '')).strip() == '인정결제' for r in rows)
+    for row in rows:
+        same_t = str(row.get('시작시간(월/일/분)', '')).strip() == str(row.get('종료시간(월/일/분)', '')).strip()
+        if not row['_서비스칸']:
+            row['서비스유형'] = '인정결제' if (same_t or '인정' in str(row['일괄결제(사유)']) or '인정' in str(row['결제구분'])) else base_svc
+        else:
+            row['서비스유형'] = str(row.get('서비스유형', '')).strip()
+            if not has_rec and same_t and '송영' not in row['서비스유형']:
+                row['서비스유형'] = '인정결제'
+        row['대상자명'] = str(row.get('대상자명', '') or '').strip()
+        row['제공인력명'] = str(row.get('제공인력명', '') or '').strip()
+        row['_오류새'] = ''
+    return rows, is_j
+
+
+def 연도_찾기(rows):
+    from collections import Counter
+    ys = Counter()
+    for r in rows:
+        v = r.get('시작시간(월/일/분)')
+        if isinstance(v, (datetime.datetime, datetime.date)):
+            ys[v.year] += 1
+        else:
+            mm = re.search(r'(202\d)[-/.]\d{1,2}[-/.]\d{1,2}', str(v))
+            if mm:
+                ys[int(mm.group(1))] += 1
+    return ys.most_common(1)[0][0] if ys else None
+
+
+def 인력_바로잡기(rows, yr, m):
+    """★ 고침: 9월 2일 하드코딩 대신 설정(결제오류_인력바꾸기)으로, 연도까지 맞을 때만 바꿔요"""
+    for 날, 쌍 in (결제오류_인력바꾸기 or {}).items():
+        p = [int(x) for x in re.findall(r'\d+', str(날))]
+        if len(p) != 3 or p[0] != yr or p[1] != m or not 쌍 or len(쌍) != 2:
+            continue
+        old, new = 쌍
+        for r in rows:
+            q = parse_dt(r['시작시간(월/일/분)'])
+            if q and q[0] == m and q[1] == p[2] and old in r['제공인력명']:
+                r['제공인력명'] = new
+                r['_오류새'] = new
+    return rows
+
+
+# ==================== 지출(영수증) 모으기: 지출 엑셀 · 카드/통장 내역 · 사진 ====================
+def _날짜글(v, yr):
+    s = parse_excel_date(v, yr) if not _isna(v) else ''
+    mm = re.match(r'^(\d{4})-(\d{2})-(\d{2})', str(s))
+    return mm.group(0) if mm else ''
+
+
+def _시각글(v):
+    if isinstance(v, datetime.datetime):
+        return v.strftime('%H:%M')
+    s = parse_excel_time(v) if not _isna(v) else ''
+    mm = re.search(r'(\d{1,2}):(\d{2})', str(s))
+    return f"{int(mm.group(1)):02d}:{mm.group(2)}" if mm else ''
+
+
+def _금액(v):
+    try:
+        return int(round(float(str(v).replace(',', '').replace('원', '').strip())))
+    except Exception:
+        return 0
+
+
+def 지출엑셀_읽기(path, m, yr):
+    """광진점 지출청구서 엑셀(수기) 또는 홈페이지가 만든 '지출 확인표'를 읽어요"""
+    wb = safe_load_wb(path, data_only=True)
+    sn = find_month_sheet(wb.sheetnames, m)
+    if not sn:
+        return []
+    ws = wb[sn]
+    hdr_r, cm = None, {}
+    for r in range(1, min(10, ws.max_row) + 1):
+        t = {}
+        for c in range(1, ws.max_column + 1):
+            cs = re.sub(r'\s+', '', str(ws.cell(r, c).value or ''))
+            if cs in ('날짜', '일자', '결제일', '결제일자', '사용일', '사용일자'): t['날짜'] = c
+            elif cs in ('시간', '결제시간', '사용시간'): t['시간'] = c
+            elif cs in ('금액', '금액(원)', '결제금액', '출금금액', '지출금액', '청구금액'): t['금액'] = c
+            elif cs in ('프로그램명', '프로그램', '내용', '항목', '활동명'): t['프로그램명'] = c
+            elif cs in ('참여자', '참여이용자', '참여아동', '대상자', '참여자명'): t['참여자'] = c
+            elif cs in ('가게', '가맹점', '사용처', '상호'): t['가게'] = c
+            elif cs in ('빼기', '제외'): t['빼기'] = c
+            elif cs in ('사진', '영수증사진', '사진파일'): t['사진'] = c
+            elif cs in ('결제방법', '결제수단'): t['결제방법'] = c
+        if '금액' in t and ('프로그램명' in t or '날짜' in t):
+            hdr_r, cm = r, t
+            break
+    if hdr_r is None:
+        return []
+    out = []
+    for r in range(hdr_r + 1, ws.max_row + 1):
+        cells = [ws.cell(r, c) for c in range(1, ws.max_column + 1)]
+        vals = [str(c.value).strip() for c in cells if c.value not in (None, '')]
+        if not vals:
+            continue
+        g = lambda k: ws.cell(r, cm[k]).value if k in cm else None
+        d = _날짜글(g('날짜'), yr)
+        if str(g('날짜') or '').strip() in ('합계', '소계', '총계'):
+            continue
+        amt = _금액(g('금액'))
+        raw_p = '' if _isna(g('프로그램명')) or g('프로그램명') is None else str(g('프로그램명')).strip()
+        if amt == 0 and not is_animal_mediated(raw_p):
+            continue
+        joined = ''.join(vals).replace(' ', '')
+        빼기 = bool(str(g('빼기') or '').strip()) or ('지출청구서제외' in joined)
+        red = any(is_red_font_cell(c) for c in cells if c.value not in (None, ''))
+        skip_rec, hwp_only = parse_row_directives(vals)
+        out.append(dict(출처='지출엑셀', 날짜=d, 시간=_시각글(g('시간')), raw_t=str(g('시간') or ''), 금액=amt, 프로그램=raw_p,
+                        참여자=str(g('참여자') or '').strip(), 가게=str(g('가게') or '').strip(), 사진=str(g('사진') or '').strip(),
+                        결제방법=str(g('결제방법') or '').strip(),
+                        빼기=빼기 or red, 기록지제외=skip_rec or hwp_only, 상태=''))
+    return out
+
+
+def 카드내역_읽기(path, m, yr, 점검):
+    """★ 체크 법인카드/통장 내역: 가게 결제만 남기고 급여·4대보험·이체 같은 출금은 빼요"""
+    wb = safe_load_wb(path, data_only=True)
+    out = []
+    for ws in wb.worksheets:
+        hdr_r, cm = None, {}
+        for r in range(1, min(15, ws.max_row) + 1):
+            t = {}
+            for c in range(1, ws.max_column + 1):
+                cs = re.sub(r'[\s_/\(\)]', '', str(ws.cell(r, c).value or ''))
+                if not cs:
+                    continue
+                if any(k in cs for k in ('이용일시', '거래일시', '승인일시', '결제일시')): t['일시'] = c
+                elif any(k == cs or cs.startswith(k) for k in ('이용일', '거래일', '승인일', '결제일', '사용일', '일자', '날짜', '거래일자', '이용일자', '승인일자')): t.setdefault('날짜', c)
+                elif cs in ('시간', '이용시간', '거래시간', '승인시간', '결제시간'): t['시간'] = c
+                elif any(k in cs for k in ('가맹점', '이용처', '사용처', '거래처', '상호')): t['가게'] = c
+                elif cs in ('적요', '내용', '거래내용', '기재내용', '메모', '받는분', '거래점'): t.setdefault('내용', c)
+                elif any(k in cs for k in ('입금', '맡기신')): t['입금'] = c
+                elif any(k in cs for k in ('출금', '찾으신', '이용금액', '승인금액', '결제금액', '금액')) and '잔액' not in cs and '취소' not in cs: t.setdefault('금액', c)
+                elif '취소' in cs or '승인구분' in cs or '상태' in cs: t['상태'] = c
+            if ('날짜' in t or '일시' in t) and '금액' in t and ('가게' in t or '내용' in t):
+                hdr_r, cm = r, t
+                break
+        if hdr_r is None:
+            continue
+        뺀 = 0
+        for r in range(hdr_r + 1, ws.max_row + 1):
+            g = lambda k: ws.cell(r, cm[k]).value if k in cm else None
+            v일 = g('일시') if '일시' in cm else g('날짜')
+            d = _날짜글(v일, yr)
+            if not d:
+                continue
+            p = [int(x) for x in d.split('-')]
+            if p[1] != m:
+                continue
+            amt = _금액(g('금액'))
+            if amt <= 0:
+                continue
+            if '입금' in cm and _금액(g('입금')) > 0 and amt <= 0:
+                continue
+            가게 = str(g('가게') or '').strip()
+            내용 = str(g('내용') or '').strip()
+            상태 = str(g('상태') or '').strip()
+            글 = f'{가게} {내용} {상태}'
+            if '취소' in 상태 or any(k in 글 for k in 카드내역_뺄_글자):
+                뺀 += 1
+                continue
+            시 = _시각글(v일) if '일시' in cm else _시각글(g('시간'))
+            out.append(dict(출처='카드', 날짜=d, 시간=시, raw_t=시, 금액=amt, 프로그램='', 참여자='', 가게=가게 or 내용, 사진='',
+                            결제방법='계좌이체' if ('이체' in 글) else '카드결제', 빼기=False, 기록지제외=False, 상태=''))
+        if 뺀:
+            점검.append(('(지출)', None, f'카드/통장 내역 "{os.path.basename(path)}"에서 급여·보험·이체 같은 줄 {뺀}건은 지출로 보지 않았어요 (카드내역_뺄_글자 설정)'))
+    return out
+
+
+def _jpeg크기(b):
+    try:
+        if b[:8] == b'\x89PNG\r\n\x1a\n':
+            import struct
+            return struct.unpack('>II', b[16:24])
+        i = 2
+        while i < len(b):
+            if b[i] != 0xFF:
+                i += 1; continue
+            mk = b[i + 1]
+            if mk in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+                h = (b[i + 5] << 8) | b[i + 6]; w = (b[i + 7] << 8) | b[i + 8]
+                return w, h
+            if mk in (0xD8, 0x01) or 0xD0 <= mk <= 0xD7:
+                i += 2; continue
+            i += 2 + ((b[i + 2] << 8) | b[i + 3])
+    except Exception:
+        pass
+    return 0, 0
+
+
+def _사진_정보(path, ocr, yr, m):
+    """사진 파일 이름 + 글자 인식 결과에서 날짜·시간·금액·글자를 뽑아요"""
+    fn = os.path.basename(path)
+    st = os.path.splitext(fn)[0]
+    글 = (ocr or '')
+    info = dict(경로=path, 이름=fn, 날짜=set(), 시간=set(), 금액=set(), 큰금액=set(), 글=글)
+    def 날짜추가(y, mo, d):
+        try:
+            y = int(y); y = y + 2000 if y < 100 else y
+            info['날짜'].add(datetime.date(y, int(mo), int(d)).isoformat())
+        except Exception:
+            pass
+    for src in (st, 글):
+        for mm in re.finditer(r'(?<!\d)(20\d{2}|\d{2})\s*[-/.년]\s*(1[0-2]|0?[1-9])\s*[-/.월]\s*(3[01]|[12]\d|0?[1-9])(?!\d)', src):
+            날짜추가(*mm.groups())
+        for mm in re.finditer(r'(?<!\d)(20\d{2})(1[0-2]|0[1-9])(3[01]|[12]\d|0[1-9])(?!\d)', src):
+            날짜추가(*mm.groups())
+        for mm in re.finditer(r'(?<!\d)([01]?\d|2[0-3])\s*[:시]\s*([0-5]\d)', src):
+            info['시간'].add(f'{int(mm.group(1)):02d}:{mm.group(2)}')
+    mm = re.search(r'(?<!\d)20\d{6}[_\-\s]([01]\d|2[0-3])([0-5]\d)', st)
+    if mm:
+        info['시간'].add(f'{mm.group(1)}:{mm.group(2)}')
+    for mm in re.finditer(r'(?<!\d)(\d{1,3}(?:[,.]\d{3})+|\d{3,7})\s*원', st + ' ' + 글):
+        info['금액'].add(int(re.sub(r'[,.]', '', mm.group(1))))
+    for mm in re.finditer(r'(?<![\d,.])(\d{1,3}(?:,\d{3})+)(?![\d,])', 글):
+        info['금액'].add(int(mm.group(1).replace(',', '')))
+    for 줄 in 글.splitlines():
+        if re.search(r'합\s*계|총\s*액|결제\s*금액|승인\s*금액|받을\s*금액|청구\s*금액|카드|신용|판매\s*총액|총\s*금액', 줄):
+            for mm in re.finditer(r'(\d{1,3}(?:[,.]\d{3})+|\d{3,7})', 줄):
+                info['큰금액'].add(int(re.sub(r'[,.]', '', mm.group(1))))
+    info['금액'] = {a for a in info['금액'] if 100 <= a <= 5000000}
+    info['큰금액'] = {a for a in info['큰금액'] if 100 <= a <= 5000000}
+    info['토큰'] = {t for t in re.split(r'[\s\-_.,()\[\]{}/~:]+', (st + ' ' + 글).lower()) if len(t) >= 2 and not t.isdigit()}
+    return info
+
+
+def 사진_짝짓기(items, 사진들, ocr, yr, m, 점검):
+    """사진마다 맞는 영수증(금액·날짜·시간·가게 이름)을 찾아 붙여요. 짝 없는 사진은 새 지출로 올려요"""
+    정보 = [_사진_정보(p, ocr.get(os.path.basename(p), ''), yr, m) for p in 사진들]
+    후보 = []
+    for pi, inf in enumerate(정보):
+        for ii, it in enumerate(items):
+            if it.get('사진') and os.path.basename(it['사진']) != inf['이름']:
+                continue
+            if it.get('사진') and os.path.basename(it['사진']) == inf['이름']:
+                후보.append((1000, pi, ii)); continue
+            sc = 0
+            if it['금액'] in inf['큰금액']:
+                sc += 12
+            elif it['금액'] in inf['금액']:
+                sc += 9
+            if it['날짜'] and it['날짜'] in inf['날짜']:
+                sc += 5
+            elif it['날짜'] and inf['날짜']:
+                try:
+                    dd = min(abs((datetime.date.fromisoformat(it['날짜']) - datetime.date.fromisoformat(x)).days) for x in inf['날짜'])
+                    sc += 2 if dd <= 1 else -4
+                except Exception:
+                    pass
+            if it['시간'] and inf['시간']:
+                tm = lambda s: int(s[:2]) * 60 + int(s[3:5])
+                if min(abs(tm(it['시간']) - tm(x)) for x in inf['시간']) <= 20:
+                    sc += 3
+            가 = {t for t in re.split(r'[\s\-_.,()\[\]{}/~:]+', (it.get('가게', '') + ' ' + it.get('프로그램', '')).lower()) if len(t) >= 2}
+            if 가 & inf['토큰']:
+                sc += 3
+            if sc >= 9 or (sc >= 7 and it['금액'] in inf['금액'] | inf['큰금액']):
+                후보.append((sc, pi, ii))
+    후보.sort(reverse=True)
+    쓴사진, 쓴항목 = set(), set()
+    for sc, pi, ii in 후보:
+        if pi in 쓴사진 or ii in 쓴항목:
+            continue
+        items[ii]['사진'] = 정보[pi]['경로']
+        items[ii]['사진점수'] = sc
+        쓴사진.add(pi); 쓴항목.add(ii)
+    남은사진 = [i for i in range(len(정보)) if i not in 쓴사진]
+    남은항목 = [i for i, it in enumerate(items) if not it.get('사진') and not it['빼기']]
+    if 사진_순서로_짝짓기 and 남은사진 and len(남은사진) == len(남은항목):
+        for pi, ii in zip(남은사진, sorted(남은항목, key=lambda i: (items[i]['날짜'], items[i]['시간']))):
+            items[ii]['사진'] = 정보[pi]['경로']; items[ii]['상태'] = '확인필요(사진 순서로 붙임)'
+        남은사진 = []
+    새 = 0
+    for pi in 남은사진:
+        inf = 정보[pi]
+        amt = max(inf['큰금액'] or inf['금액'] or {0})
+        d = sorted(x for x in inf['날짜'] if x.startswith(f'{yr}-{m:02d}'))
+        if not amt:
+            점검.append(('(지출)', None, f'사진 "{inf["이름"]}"에서 금액을 못 읽었어요. 지출 확인표에 직접 적어 주세요'))
+            continue
+        items.append(dict(출처='사진', 날짜=d[0] if d else '', 시간=sorted(inf['시간'])[0] if inf['시간'] else '', raw_t='', 금액=amt,
+                          프로그램='', 참여자='', 가게='', 사진=inf['경로'], 결제방법='카드결제', 빼기=False, 기록지제외=not d,
+                          상태='확인필요(카드내역에 없는 영수증 사진)' + ('' if d else ' · 날짜 못 읽음')))
+        새 += 1
+    return 새
+
+
+def 지출_모으기(files, m, yr, ocr, 점검):
+    items = []
+    for p in files['지출엑셀']:
+        items += 지출엑셀_읽기(p, m, yr)
+    for p in files['카드내역']:
+        for it in 카드내역_읽기(p, m, yr, 점검):
+            같은 = [x for x in items if x['출처'] == '지출엑셀' and x['금액'] == it['금액'] and (x['날짜'] == it['날짜'] or not x['날짜'])]
+            if 같은:
+                for x in 같은[:1]:
+                    x['가게'] = x['가게'] or it['가게']
+                    x['시간'] = x['시간'] or it['시간']
+                    x['날짜'] = x['날짜'] or it['날짜']
+                continue
+            items.append(it)
+    if files['사진']:
+        새 = 사진_짝짓기(items, files['사진'], ocr, yr, m, 점검)
+        if 새:
+            점검.append(('(지출)', None, f'카드내역·지출 엑셀에 없는 영수증 사진 {새}장을 지출로 올렸어요. 지출 확인표에서 확인해 주세요'))
+    items.sort(key=lambda x: (x['날짜'] or '9999', x['시간'] or '99'))
+    return items
+
+
+# ==================== 한 달 기록지 만들기 (v7 파이프라인을 옮김 + 고침) ====================
+def _외부인가(lbl):
+    if 외부강사는_내부 and any(k in lbl for k in ('외부강사', '전문강사')):
+        return False      # ★ 고침: 센터 안 외부강사 수업은 내부
+    return any(k in lbl for k in ("외부", "지역사회탐방", "장보기", "키자니아"))
+
+
+def 기록지_만들기(vrows, is_j, yr, m, files, items, 점검):
+    base_svc, base_hrs, kw = ('주간활동서비스', 132, '주간') if is_j else ('방과후활동서비스', 66, '방과')
+    sched_path = files['시간표']
+    known_names = sorted({r['대상자명'] for r in vrows})
+    _, _, active_hr_kids, active_day_kids = build_voucher_activity_index(vrows, kw, m)
+    h_sched_a, sat_map, wk_rng_a, s_used_a, h_sched_d, _, wk_rng_d, s_used_d, req_map = load_dual_schedules(sched_path, m)
+    if not h_sched_a:
+        점검.append(('(전체)', None, f'시간표에서 {m}월(방과후) 시트를 찾지 못했어요. 빈칸은 자율활동으로 채워져요'))
+    entries_after = build_sched_entries(yr, m, h_sched_a, sat_map, wk_rng_a)
+    entries_day = build_sched_entries(yr, m, h_sched_d, {}, wk_rng_d)
+    print(f"[{m}월] 기준연도 {yr}년 | 시간표: 방과후[{s_used_a}] / 주간[{s_used_d or '없음'}]")
+
+    hwp_month_items = []
+    for hp in files['한글']:
+        try:
+            if hp.lower().endswith('.hwpx'):
+                _, parsed = parse_hwpx_expense_file(hp, fallback_month=m)
+                hwp_month_items += parsed.get(m, [])
+        except Exception as e:
+            점검.append(('(지출)', None, f'한글 파일 {os.path.basename(hp)} 를 읽지 못했어요: {e}'))
+
+    # ---- 영수증 → 기록지 활동명
+    excel_cands = []
+    for it in items:
+        if it['빼기'] or it['기록지제외'] or not it['날짜']:
+            continue
+        dm = re.search(r'(\d{4})-(\d{1,2})-(\d{1,2})', it['날짜'])
+        tm = re.search(r'(\d{1,2}):\d{2}', it['시간'] or '')
+        r_day = int(dm.group(3)) if (dm and int(dm.group(2)) == m) else None
+        raw_p = it['프로그램'] or ''
+        is_on = is_online_only_receipt(f"{raw_p} {it['raw_t']} {it['참여자']} {it['가게']}")
+        excel_cands.append({'item': it, 'date': it['날짜'], 'time': it['시간'], 'raw_t': it['raw_t'], 'amount': it['금액'],
+                            'raw_p': raw_p, 'p_ex': it['참여자'], 'receipt_day': r_day, 'receipt_hr': int(tm.group(1)) if tm else None,
+                            'is_online': is_on, 'skip_record': False})
+    matched_hwp = match_excel_rows_with_hwp_text(excel_cands, hwp_month_items, set(known_names), active_hr_kids, active_day_kids)
+    rcpt_rows = []
+    for ei, ex in enumerate(excel_cands):
+        it = ex['item']
+        hw = matched_hwp.get(ei)
+        hw_prog = hw.get('program_name', '') if hw else ''
+        hw_parts = hw.get('participants', '') if hw else ''
+        if hw_prog and not it['프로그램']:
+            it['프로그램'] = hw_prog
+        if hw_parts and not it['참여자']:
+            it['참여자'] = hw_parts
+        prog_src = hw_prog or ex['raw_p']
+        is_on = ex['is_online'] or is_online_only_receipt(f"{hw_prog} {ex['raw_t']}")
+        it['온라인'] = is_on
+        ex_st = classify_store_type(f"{prog_src} {it['가게']}")
+        if not prog_src and not ex_st:
+            continue          # 카드/사진만 있고 프로그램명을 모르면 기록지는 시간표대로 두고, 확인서 활동명은 기록지에서 가져와요
+        prog = normalize_program_label(prog_src)
+        if is_on or is_non_program_expense(prog) or is_instructor_fee(prog) or is_animal_mediated(prog):
+            it['비프로그램'] = not is_on
+            continue
+        detailed = '-' in prog and prog.split('-', 1)[1].strip() and not prog.startswith('지역사회탐방')
+        if ex_st and not detailed:
+            prog = f"지역사회탐방-{ex_st}"     # ★ 고침: '요리활동-피자'처럼 활동명이 구체적이면 가게 이름으로 덮지 않아요
+        elif prog:
+            prog, _ = resolve_broad_prog(prog, ex['date'], ex['time'], yr, m, entries_after, entries_day, wk_rng_a, wk_rng_d)
+        prog = normalize_program_label(prog)
+        it['기록지활동'] = prog
+        pref_kids = {nm for nm in known_names if nm in (hw_parts or ex['p_ex'])}
+        rcpt_rows.append({'date': ex['date'], 'time': ex['time'], 'amount': ex['amount'], 'program_name': prog,
+                          'receipt_day': ex['receipt_day'], 'receipt_hr': ex['receipt_hr'], 'is_store': bool(ex_st),
+                          'is_online': False, 'is_non_prog': False, 'skip_record': False, 'pref_kids': pref_kids})
+    print(f"[{m}월] 영수증 {len(items)}건 중 기록지 활동명에 반영 {len(rcpt_rows)}건")
+    st_ov, sat_ov, child_ov, sat_child_ov = assign_receipts_by_participants_and_staff(
+        vrows, kw, yr, m, rcpt_rows, h_sched_a, h_sched_d, wk_rng_a, wk_rng_d)
+
+    from collections import Counter
+    pmap = {}
+    for c in known_names:
+        cnt = Counter(r['제공인력명'] for r in vrows if r['대상자명'] == c and kw in r['서비스유형'])
+        pmap[c] = cnt.most_common(1)[0][0] if cnt else '제공인력'
+
+    children = []
+    safety_map = {}
+    if files['안전교육']:
+        safety_map, n_ = load_safety_education_excel(files['안전교육'], exp_year=yr)
+        print(f"안전교육 엑셀: {n_}명·회차")
+    for ci, ch_name in enumerate(known_names):
+        cdf = [r for r in vrows if r['대상자명'] == ch_name]
+        adf = [r for r in cdf if kw in r['서비스유형']]
+        sdf = [r for r in cdf if '송영' in r['서비스유형']]
+        p_st = pmap[ch_name]
+        days_set, act_d, song_d = set(), {}, {}
+        for row in adf:
+            p = parse_dt(row['시작시간(월/일/분)'])
+            if p and p[0] == m:
+                days_set.add(p[1]); act_d.setdefault(p[1], []).append(row)
+        for sr in sdf:
+            p = parse_dt(sr['시작시간(월/일/분)'])
+            if p and p[0] == m:
+                days_set.add(p[1])
+                sr_r = str(sr.get('일괄결제(사유)', '')).strip()
+                song_d.setdefault(p[1], []).append({'h': p[2], 'mn': p[3], 'dur': _num(sr['서비스 제공시간 합계']),
+                    'reason': '' if sr_r.lower() in ('nan', 'none') else sr_r, 'new': sr.get('_오류새', ''), 'staff': sr['제공인력명']})
+        c_recs, dows = [], []
+        for d in sorted(days_set):
+            dow = get_safe_dow(yr, m, d)
+            dows.append(dow)
+            acts, fh, sh_total, act_hrs_total = [], 0.0, 0.0, 0.0
+            orig_free_ranges = []
+            st, notes = p_st, []
+            all_staff = []
+            day_act_rows = sorted(act_d.get(d, []), key=lambda r: (parse_dt(r.get('시작시간(월/일/분)', '')) or (99, 99, 99, 99))[2:4])
+            day_song_rows = sorted(song_d.get(d, []), key=lambda x: (x['h'], x['mn']))
+            for x in day_song_rows:
+                if x['staff'] and x['staff'] not in all_staff:
+                    all_staff.append(x['staff'])      # ★ 고침: 송영만 한 대체인력도 상단 대체인력 칸에
+            if day_act_rows:
+                rem_songs = list(day_song_rows)
+                prev_act_end = None
+                day_segs = []
+                for row in day_act_rows:
+                    ps, pe = parse_dt(row['시작시간(월/일/분)']), parse_dt(row.get('종료시간(월/일/분)', ''))
+                    hrs = _num(row['서비스 제공시간 합계'])
+                    st = str(row['제공인력명']).strip()
+                    if st not in all_staff:
+                        all_staff.append(st)          # ★ 고침: 하루 결제 2건의 인력이 달라도 모두 남겨요
+                    if row.get('_오류새'):
+                        notes.append(결제오류_문구.format(새=row['_오류새']))
+                    elif st != p_st:
+                        notes.append(f"제공인력 개인사정으로 인한 {st} 그룹으로 진행")
+                    rr = str(row.get('일괄결제(사유)', '')).strip()
+                    if rr and rr.lower() not in ('nan', 'none'):
+                        notes.append(rr)
+                    sh = 0.0
+                    if rem_songs:
+                        if len(day_act_rows) == 1:
+                            sh = sum(x['dur'] for x in rem_songs)
+                            for x in rem_songs:
+                                if x['reason'] and x['reason'] not in notes:
+                                    notes.append(x['reason'])
+                            rem_songs.clear()
+                        elif ps:
+                            matched_s = [x for x in rem_songs if abs((x['h'] + x['mn'] / 60.0) - (ps[2] + ps[3] / 60.0)) <= 1.5]
+                            if matched_s:
+                                sh = sum(x['dur'] for x in matched_s)
+                                for x in matched_s:
+                                    if x['reason'] and x['reason'] not in notes:
+                                        notes.append(x['reason'])
+                                    rem_songs.remove(x)
+                    shr = compute_start_hr(ps, pe, hrs, sh)
+                    if prev_act_end is not None and (shr + sh) < prev_act_end:
+                        shr = prev_act_end - sh
+                    prev_act_end = round(shr + sh + hrs, 2)
+                    fh += (hrs + sh); sh_total += sh; act_hrs_total += hrs
+                    if sh > 0:
+                        day_segs.append({'s': round(shr, 4), 'e': round(shr + sh, 4), 'lbl': '송영서비스', 'is_filler': False, 'is_song': True, 'from_rcpt': False, 'use_day': False, 'wi': 1})
+                    day_segs.extend(build_acts_meta(d, dow, shr + sh, hrs, h_sched_a, sat_map, wk_rng_a, h_sched_d, wk_rng_d,
+                                                    staff=st, ch_name=ch_name, st_ov=st_ov, sat_ov=sat_ov, child_ov=child_ov, sat_child_ov=sat_child_ov))
+                for sr in rem_songs:
+                    sh = sr['dur']
+                    shr = float(sr['h']) if sr['mn'] <= 15 else (sr['h'] + 0.5 if sr['mn'] <= 50 else sr['h'] + 1.0)
+                    fh += sh; sh_total += sh
+                    if sr['reason'] and sr['reason'] not in notes:
+                        notes.append(sr['reason'])
+                    if any(not x['is_song'] and x['s'] < shr + sh - 1e-6 and x['e'] > shr + 1e-6 for x in day_segs):
+                        점검.append((ch_name, f'{m}/{d}', f'송영 결제({fmt_hr(shr)}~{fmt_hr(shr + sh)})가 활동 시간과 겹쳐요. 결제 시각을 확인해 주세요'))
+                    day_segs.append({'s': round(shr, 4), 'e': round(shr + sh, 4), 'lbl': '송영서비스', 'is_filler': False, 'is_song': True, 'from_rcpt': False, 'use_day': False, 'wi': 1})
+                orig_free_ranges = [(int(round(x['s'] * 60)), int(round(x['e'] * 60))) for x in day_segs if x.get('is_filler')]
+                day_segs = refine_weekday_segs(day_segs, dow, d, h_sched_a, wk_rng_a, h_sched_d, wk_rng_d, staff=st, max_extra_per_prog=2.0)
+                acts = [f"{fmt_hr(x['s'])}~{fmt_hr(x['e'])} {x['lbl']}" for x in day_segs]
+            elif day_song_rows:
+                for sr in day_song_rows:
+                    sh = sr['dur']; fh += sh; sh_total += sh
+                    shr = float(sr['h']) if sr['mn'] <= 15 else (sr['h'] + 0.5 if sr['mn'] <= 50 else sr['h'] + 1.0)
+                    if sr['new']:
+                        st = sr['new']; notes.append(결제오류_문구.format(새=sr['new']))
+                    if sr['reason']:
+                        notes.append(sr['reason'])
+                    acts.append(f"{fmt_hr(shr)}~{fmt_hr(shr + sh)} 송영서비스")
+            if safety_map and (m, d, ch_name) in safety_map:
+                if yr in safety_years.get((m, d, ch_name), {yr}):        # ★ 고침: 다른 해 안전교육 엑셀이면 넣지 않아요
+                    acts = apply_safety_to_acts(acts, ch_name, m, d, safety_map, log_fn=print, free_ranges=orig_free_ranges)
+            note = "\n".join(dict.fromkeys(x for x in notes if x))
+            acts = merge_acts(acts)
+            ext_h = coop_h = 0.0
+            for a in acts:
+                ma = re.search(r'(\d{1,2}):(\d{2})~(\d{1,2}):(\d{2})\s+(.*)', a)
+                if ma:
+                    dur = round((int(ma.group(3)) * 60 + int(ma.group(4)) - int(ma.group(1)) * 60 - int(ma.group(2))) / 60.0, 2)
+                    act_lbl = ma.group(5)
+                    if "안전교육" in act_lbl or "송영서비스" in act_lbl:
+                        continue
+                    elif "(협)" in act_lbl or "(협력)" in act_lbl:
+                        coop_h += dur
+                    elif _외부인가(act_lbl):
+                        ext_h += dur
+            in_h = round(max(0.0, act_hrs_total - ext_h - coop_h), 2) if day_act_rows else 0.0
+            c_recs.append({'day': d, 'dow': dow, 'staff': st, 'all_staff': all_staff, 'hours': fh, 'note': note, 'in_h': in_h,
+                           'ext_h': ext_h, 'coop_h': coop_h, 'song_h': sh_total, 'acts': acts})
+        done_d = {r['day'] for r in c_recs}
+        hols = get_korean_holidays(yr, m)
+        for d in range(1, calendar.monthrange(yr, m)[1] + 1):
+            ds = get_safe_dow(yr, m, d)
+            if ds != '일' and d not in hols and d not in done_d:
+                c_recs.append({'day': d, 'dow': ds, 'staff': p_st, 'all_staff': [], 'hours': 0.0, 'note': '', 'in_h': 0, 'ext_h': 0, 'coop_h': 0, 'song_h': 0, 'acts': []})
+        c_recs.sort(key=lambda x: x['day'])
+        if not c_recs:
+            continue
+        pool = [x for ud in dict.fromkeys(dows) for x in req_map.get(f"{ud}요일", [])] or [x for v in req_map.values() for x in v]
+        children.append({'name': ch_name, 'primary_staff': p_st, 'records': c_recs,
+                         'plan_date_obj': last_wkday(yr - 1 if m == 1 else yr, 12 if m == 1 else m - 1), 'rec_date_obj': last_wkday(yr, m),
+                         'act_hours': sum(r['hours'] for r in c_recs), 'req_txt': pool[ci % len(pool)] if pool else ""})
+    return children, base_svc, base_hrs, kw, active_hr_kids
+
+_HWPX_BUNDLE_B64 = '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'
+
+
+# ==================== 지출내역확인서: 참여자·활동명 채우기 ====================
+def _분(s):
+    mm = re.match(r'(\d{1,2}):(\d{2})', s or '')
+    return int(mm.group(1)) * 60 + int(mm.group(2)) if mm else None
+
+
+def 확인서_채우기(items, children, active_hr_kids, m, 점검):
+    """영수증 시각에 기록지에서 그 활동을 한 아이들을 참여자로, 그 활동을 프로그램명으로 채워요"""
+    by_day = {}
+    for cd in children:
+        for rec in cd['records']:
+            for a in rec['acts']:
+                mm = re.match(r'(\d{1,2}:\d{2})~(\d{1,2}:\d{2})\s+(.*)', a)
+                if mm and '송영' not in mm.group(3):
+                    by_day.setdefault(rec['day'], []).append((_분(mm.group(1)), _분(mm.group(2)), mm.group(3).strip(), cd['name']))
+    for it in items:
+        it.setdefault('확인서활동', it['프로그램'] or it['가게'])
+        if it['빼기']:
+            it['상태'] = it['상태'] or '뺌'
+            continue
+        if not it['날짜']:
+            it['상태'] = it['상태'] or '확인필요(날짜 없음)'
+            continue
+        d = int(it['날짜'][8:10]) if it['날짜'][5:7] == f'{m:02d}' else None
+        활동 = it.get('기록지활동') or (normalize_program_label(it['프로그램']) if it['프로그램'] else '')
+        if it.get('온라인') or it.get('비프로그램'):
+            it['확인서활동'] = 활동 or it['가게']
+            it['상태'] = it['상태'] or ('온라인/사전구매' if it.get('온라인') else '공통/비프로그램')
+            continue
+        segs = by_day.get(d, []) if d else []
+        t = _분(it['시간'])
+        def at(tt):
+            return [s for s in segs if s[0] <= tt < s[1]]
+        cand = []
+        if t is not None:
+            for off in (0, 30, -30, 60, -60):
+                cand = at(t + off)
+                if cand:
+                    break
+        else:
+            cand = segs
+        def same(lbl):
+            if not 활동:
+                return False
+            a, b = re.sub(r'\s+', '', lbl), re.sub(r'\s+', '', 활동)
+            return a == b or a in b or b in a or (a.split('-')[-1] and a.split('-')[-1] == b.split('-')[-1])
+        맞음 = [s for s in cand if same(s[2])] or [s for s in segs if same(s[2])]
+        if 맞음:
+            사람 = sorted({s[3] for s in 맞음}); 이름 = 맞음[0][2]; 상태 = '정상매칭'
+        elif cand:
+            from collections import Counter
+            cnt = Counter(s[2] for s in cand)
+            이름 = cnt.most_common(1)[0][0]
+            사람 = sorted({s[3] for s in cand if s[2] == 이름})
+            상태 = '정상매칭(시간)' if len(cnt) == 1 else '확인필요(그 시간 활동이 여러 개)'
+        else:
+            사람 = sorted(active_hr_kids.get((d, t // 60), set())) if (d and t is not None) else []
+            이름 = 활동 or it['가게']
+            상태 = '확인필요(그 시간 기록지 활동 없음)'
+        it['확인서활동'] = it['프로그램'] if (it['프로그램'] and it['출처'] == '지출엑셀') else (이름 or 활동)
+        if not it['참여자']:
+            it['참여자'] = ', '.join(사람)
+        if not it['상태']:
+            it['상태'] = 상태
+        if not it.get('사진'):
+            it['상태'] += ' · 사진 없음'
+
+
+def _재료비인가(it):
+    t = re.sub(r'\s+', ' ', f"{it.get('확인서활동', '')} {it['프로그램']} {it['가게']}").lower()
+    return bool(classify_store_type(t)) or any(k in t for k in 재료비_글자)
+
+
+def 숫자_한글(n):
+    n = int(round(n))
+    if n == 0:
+        return '영'
+    su = ('', '일', '이', '삼', '사', '오', '육', '칠', '팔', '구'); 자 = ('', '십', '백', '천'); 큰 = ('', '만', '억', '조')
+    out, gi = [], 0
+    while n > 0:
+        g = n % 10000; n //= 10000
+        if g:
+            s = ''
+            for i in range(3, -1, -1):
+                dg = (g // (10 ** i)) % 10
+                if dg:
+                    s += ('' if (dg == 1 and i > 0) else su[dg]) + 자[i]
+            out.append(s + 큰[gi])
+        gi += 1
+    return ''.join(reversed(out))
+
+
+# ==================== 지출내역확인서 한글(hwpx) 만들기 ====================
+_HP = '{http://www.hancom.co.kr/hwpml/2011/paragraph}'
+_HC = '{http://www.hancom.co.kr/hwpml/2011/core}'
+
+
+def _번들():
+    raw = zlib.decompress(base64.b64decode(_HWPX_BUNDLE_B64))
+    i = raw.find(b'\x00\x00HWPSTAMP\x00\x00')
+    d = json.loads(raw[:i].decode('utf-8'))
+    d['_stamp'] = raw[i + 12:]
+    return d
+
+
+def _ns_목록(xml):
+    return dict(re.findall(r'xmlns:(\w+)="([^"]+)"', xml[:3000]))
+
+
+def _직렬화(el, ns):
+    for p, u in ns.items():
+        ET.register_namespace(p, u)
+    s = ET.tostring(el, encoding='unicode')
+    m_ = re.match(r'^<([^\s>]+)(.*?)>', s, re.S)
+    tag, attrs = m_.group(1), m_.group(2)
+    attrs = re.sub(r'\s+xmlns:\w+="[^"]*"', '', attrs)
+    decl = ''.join(f' xmlns:{p}="{u}"' for p, u in ns.items())
+    return '<?xml version="1.0" encoding="UTF-8" standalone="yes" ?><' + tag + decl + attrs + '>' + s[m_.end():]
+
+
+def _글바꾸기(el, rm):
+    for t in el.iter(_HP + 't'):
+        if t.text:
+            s = t.text
+            for a, b in rm.items():
+                s = s.replace(a, b)
+            t.text = s
+
+
+def _사진넣기(page, pic_tpl, item_id, pw, ph, name):
+    BOX_W, BOX_H = 39800, 32400
+    ow, oh = pw * 75, ph * 75
+    r = min(BOX_W / ow, BOX_H / oh, 1e9)
+    dw, dh = int(ow * r), int(oh * r)
+    for t in page.iter(_HP + 't'):
+        if t.text and '{{영수증 사진}}' in t.text:
+            break
+    else:
+        return False
+    # t 가 들어 있는 run 과 문단 찾기
+    parent_run = par = None
+    for p in page.iter(_HP + 'p'):
+        for run in p.findall(_HP + 'run'):
+            if t in list(run):
+                parent_run, par = run, p
+    if parent_run is None:
+        return False
+    pic = deepcopy(pic_tpl)
+    pic.set('zOrder', '4')
+    pic.find(_HP + 'orgSz').attrib.update(width=str(ow), height=str(oh))
+    pic.find(_HP + 'curSz').attrib.update(width=str(dw), height=str(dh))
+    pic.find(_HP + 'rotationInfo').attrib.update(centerX=str(dw // 2), centerY=str(dh // 2))
+    sc = pic.find(_HP + 'renderingInfo').find(_HC + 'scaMatrix')
+    sc.attrib.update(e1=f'{dw / ow:.6f}', e5=f'{dh / oh:.6f}')
+    pic.find(_HC + 'img').set('binaryItemIDRef', item_id)
+    ir = pic.find(_HP + 'imgRect')
+    for k, (x, y) in zip(('pt0', 'pt1', 'pt2', 'pt3'), ((0, 0), (ow, 0), (ow, oh), (0, oh))):
+        ir.find(_HC + k).attrib.update(x=str(x), y=str(y))
+    pic.find(_HP + 'imgClip').attrib.update(left='0', top='0', right=str(ow), bottom=str(oh))
+    pic.find(_HP + 'imgDim').attrib.update(dimwidth=str(ow), dimheight=str(oh))
+    pic.find(_HP + 'sz').attrib.update(width=str(dw), height=str(dh))
+    pic.find(_HP + 'pos').attrib.update(treatAsChar='1', affectLSpacing='0', flowWithText='1', allowOverlap='0',
+                                        vertAlign='TOP', horzAlign='LEFT', vertOffset='0', horzOffset='0')
+    pic.find(_HP + 'shapeComment').text = f'그림입니다.\n원본 그림의 이름: {name}\n원본 그림의 크기: 가로 {pw}pixel, 세로 {ph}pixel'
+    idx = list(parent_run).index(t)
+    parent_run.insert(idx, pic)
+    t.text = ''
+    for ls in par.iter(_HP + 'lineseg'):
+        ls.attrib.update(vertsize=str(dh), textheight=str(dh), baseline=str(int(dh * 0.85)), horzsize='42050')
+    return True
+
+
+def 확인서_만들기(out_path, yr, m, items):
+    b = _번들()
+    ns1, ns2 = _ns_목록(b['page1_xml']), _ns_목록(b['page2_xml'])
+    ns = dict(ns1); ns.update(ns2)
+    sec1 = ET.fromstring(b['page1_xml'].encode('utf-8'))
+    sec2 = ET.fromstring(b['page2_xml'].encode('utf-8'))
+    pic_tpl = next(sec2.iter(_HP + 'pic'))
+    쓸 = [it for it in items if not it['빼기']]
+    tot = sum(it['금액'] for it in 쓸)
+    if 확인서_날짜 == '영수증' and any(it['날짜'] for it in 쓸):
+        ds = sorted(it['날짜'] for it in 쓸 if it['날짜'])
+        a, z = ds[0].split('-'), ds[-1].split('-')
+        범위 = f'{int(a[0])}/{int(a[1])}/{int(a[2])}~{int(z[0])}/{int(z[1])}/{int(z[2])}'
+    else:
+        범위 = f'{yr}/{m}/1~{yr}/{m}/{calendar.monthrange(yr, m)[1]}'
+    _글바꾸기(sec1, {'2026//~2026//': 범위, '{{총 금액 숫자만}}': f'{tot:,}'})
+    if 수입_금액:
+        for t in sec1.iter(_HP + 't'):
+            if t.text == '원':
+                t.text = f'{int(수입_금액):,}원'; break
+    new = ET.Element(sec1.tag, sec1.attrib)
+    for ch in list(sec1):
+        new.append(ch)
+    bins = [('BinData/image1.png', b['_stamp'], 'image1', 'image/png')]
+    nid, iid = 1300000000, 200000000
+    for k, it in enumerate(쓸):
+        page = deepcopy(sec2)
+        재료 = _재료비인가(it)
+        _글바꾸기(page, {'{{영수증 속 금액 숫자}}': f"{it['금액']:,}", '{{영수증 속 금액 한글}}': 숫자_한글(it['금액']),
+                      '{{프로그램명}}': it.get('확인서활동') or it['프로그램'] or it['가게'], '{{참여자}}': it['참여자'] or '',
+                      '카드결제': it.get('결제방법') or '카드결제'})
+        for t in page.iter(_HP + 't'):
+            if t.text == '■' and 재료:
+                t.text = '□'
+            elif t.text and '프로그램비 □ 프로그램 재료비' in t.text and 재료:
+                t.text = t.text.replace('□ 프로그램 재료비', '■ 프로그램 재료비')
+        if it.get('사진') and os.path.exists(it['사진']):
+            data = open(it['사진'], 'rb').read()
+            pw, ph = _jpeg크기(data)
+            ext = 'png' if data[:4] == b'\x89PNG' else 'jpg'
+            if pw and ph:
+                item_id = f'image{len(bins) + 1}'
+                if _사진넣기(page, pic_tpl, item_id, pw, ph, os.path.basename(it['사진'])):
+                    bins.append((f'BinData/{item_id}.{ext}', data, item_id, 'image/png' if ext == 'png' else 'image/jpeg'))
+        else:
+            _글바꾸기(page, {'{{영수증 사진}}': '(영수증 사진 없음)'})
+        for el in page.iter():
+            if el.tag in (_HP + 'tbl', _HP + 'pic', _HP + 'rect') and el.get('id'):
+                nid += 1; el.set('id', str(nid))
+                if el.get('instid'):
+                    iid += 1; el.set('instid', str(iid))
+        for ch in list(page):
+            new.append(ch)
+    sec_xml = _직렬화(new, ns)
+    hpf = b['content_hpf']
+    hpf = hpf.replace('<opf:title>방과후 지출 내역 확인서</opf:title>', f'<opf:title>광진방과후 {m}월 지출 내역 확인서</opf:title>')
+    hpf = re.sub(r'<opf:meta name="ModifiedDate" content="text">[^<]*</opf:meta>',
+                 '<opf:meta name="ModifiedDate" content="text">' + datetime.datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%SZ') + '</opf:meta>', hpf)
+    extra = ''.join(f'<opf:item id="{i}" href="{p}" media-type="{mt}" isEmbeded="1"/>' for p, _, i, mt in bins[1:])
+    hpf = hpf.replace('</opf:manifest>', extra + '</opf:manifest>')
+    prv = f'방과후 지출 내역 확인서<재활상담복지센터 사회적협동조합 광진구점>\r\n<날짜><{범위}>\r\n<총액><{tot:,}원>'
+    with zipfile.ZipFile(out_path, 'w') as zf:
+        zi = zipfile.ZipInfo('mimetype'); zi.compress_type = zipfile.ZIP_STORED
+        zf.writestr(zi, b'application/hwp+zip')
+        def w(nm, data):
+            zi = zipfile.ZipInfo(nm); zi.compress_type = zipfile.ZIP_DEFLATED
+            zf.writestr(zi, data if isinstance(data, bytes) else data.encode('utf-8'))
+        w('version.xml', b['version_xml'])
+        w('Contents/header.xml', b['header_xml'])
+        for p, data, _, _ in bins:
+            zi = zipfile.ZipInfo(p); zi.compress_type = zipfile.ZIP_STORED
+            zf.writestr(zi, data)
+        w('Contents/section0.xml', sec_xml)
+        w('Preview/PrvText.txt', prv)
+        w('settings.xml', b['settings_xml'])
+        w('META-INF/container.rdf', b['container_rdf'])
+        w('Contents/content.hpf', hpf)
+        w('META-INF/container.xml', b['container_xml'])
+        w('META-INF/manifest.xml', b['manifest_xml'])
+    return len(쓸), tot, sum(1 for x in bins[1:])
+
+
+# ==================== 실행 ====================
+_얇은 = Side(style='thin', color='BBBBBB')
+_칸선 = Border(left=_얇은, right=_얇은, top=_얇은, bottom=_얇은)
+
+
+def _표_꾸미기(ws, widths, head_fill='DBEAFE'):
+    for i, w in enumerate(widths, 1):
+        ws.column_dimensions[openpyxl.utils.get_column_letter(i)].width = w
+    for c in ws[1]:
+        c.font = Font(name='맑은 고딕', bold=True, size=11)
+        c.fill = PatternFill('solid', start_color=head_fill, end_color=head_fill)
+        c.alignment = Alignment(horizontal='center', vertical='center', wrap_text=True)
+        c.border = _칸선
+    for row in ws.iter_rows(min_row=2):
+        for c in row:
+            c.font = Font(name='맑은 고딕', size=10.5)
+            c.alignment = Alignment(vertical='center', wrap_text=True)
+            c.border = _칸선
+    ws.freeze_panes = 'A2'
+
+
+def main():
+    global 연도
+    바뀜, 문제 = 설정_불러오기()
+    if 바뀜:
+        print('설정 적용:', ', '.join(바뀜))
+    for 글 in 문제:
+        print('※', 글)
+    files = 파일_분류('.')
+    if not files['바우처']:
+        raise SystemExit('바우처 결제 엑셀(대상자명·제공인력·시작시간이 있는 엑셀)을 찾지 못했어요.')
+    if not files['시간표']:
+        print('※ 시간표 엑셀이 없어요. 활동명은 자율활동 등으로 채워져요.')
+    ocr = {}
+    if os.path.exists('_ocr.json'):
+        try:
+            ocr = json.load(open('_ocr.json', encoding='utf-8'))
+        except Exception:
+            ocr = {}
+    print('읽은 파일:', ', '.join(f"{k} {len(v) if isinstance(v, list) else 1}" for k, v in files.items() if v and k != '모름'))
+    # 만들 달 정하기
+    wb_v = safe_load_wb(files['바우처'], data_only=True)
+    달들 = [mm for mm in range(1, 13) if find_month_sheet(wb_v.sheetnames, mm)]
+    m = int(처리할_월 or 0)
+    if not m:
+        for mm in reversed(달들):
+            rr, _ = 바우처_읽기(files['바우처'], mm)
+            if rr and any(r['대상자명'] for r in rr):
+                m = mm; break
+    if not m or m not in 달들:
+        raise SystemExit(f'바우처 엑셀에서 {m or ""}월 시트를 찾지 못했어요. (있는 달: {", ".join(map(str, 달들))})')
+    vrows, is_j = 바우처_읽기(files['바우처'], m)
+    yr = int(연도) if 연도 else (연도_찾기(vrows) or datetime.date.today().year)
+    점검 = []
+    for fn in files['모름']:
+        점검.append(('(파일)', None, f'"{fn}" 이 어떤 파일인지 몰라서 쓰지 않았어요'))
+    vrows = [r for r in vrows if r['대상자명'] and r['대상자명'] not in ('nan', 'None', '합계', '소계', '총계')]
+    vrows = [r for r in vrows if str(r.get('반납구분', '')).strip() != '반납' and '반납' not in str(r.get('결제구분', ''))]
+    n_rec = sum(1 for r in vrows if '인정' in r['서비스유형'] or '인정' in str(r.get('결제구분', '')))
+    vrows = [r for r in vrows if '인정' not in r['서비스유형'] and '인정' not in str(r.get('결제구분', ''))]
+    if n_rec:
+        print(f'인정결제 {n_rec}건은 계획서·기록지에 넣지 않았어요')
+    vrows = 인력_바로잡기(vrows, yr, m)
+    print(f'{yr}년 {m}월 · 결제 {len(vrows)}줄')
+
+    items = 지출_모으기(files, m, yr, ocr, 점검)
+    children, base_svc, base_hrs, kw, active_hr_kids = 기록지_만들기(vrows, is_j, yr, m, files, items, 점검)
+    if not children:
+        raise SystemExit(f'{m}월에 만들 아동이 없어요.')
+    확인서_채우기(items, children, active_hr_kids, m, 점검)
+
+    out = '/out' if os.path.isdir('/') and os.name != 'nt' else os.path.abspath('출력')
+    os.makedirs(out, exist_ok=True)
+    wb_tpl = safe_load_wb(get_embedded_template_bytes())
+    wb_o = generate_month_record_plan_wb(wb_tpl, m, yr, base_svc, base_hrs, children)
+    prefix = '광진주간' if kw == '주간' else '광진방과후'
+    전체 = os.path.join(out, f'{prefix}_{m}월_활동계획서_및_기록지.xlsx')
+    wb_o.save(전체)
+
+    # 지출 확인표 (다시 올리면 '지출 엑셀'로 읽혀요)
+    wx = openpyxl.Workbook(); ws = wx.active; ws.title = f'{m}월'
+    ws.append(['날짜', '시간', '가게', '금액', '프로그램명', '참여자', '결제방법', '빼기', '사진', '상태', '어디서'])
+    for it in items:
+        ws.append([it['날짜'], it['시간'], it['가게'], it['금액'], it.get('확인서활동') or it['프로그램'], it['참여자'],
+                   it.get('결제방법') or '카드결제', 'X' if it['빼기'] else '', os.path.basename(it.get('사진') or ''), it['상태'],
+                   {'지출엑셀': '지출 엑셀', '카드': '카드/통장 내역', '사진': '영수증 사진'}.get(it['출처'], it['출처'])])
+    _표_꾸미기(ws, [12, 8, 22, 11, 30, 30, 10, 6, 22, 30, 14], 'FEF3C7')
+    for row in ws.iter_rows(min_row=2):
+        row[3].number_format = '#,##0'
+        if '확인필요' in str(row[9].value or ''):
+            for c in row:
+                c.fill = PatternFill('solid', start_color='FEE2E2', end_color='FEE2E2')
+    n_ = len(items) + 2
+    ws.cell(n_, 3, '합계'); ws.cell(n_, 4, f'=SUMIF(H2:H{n_ - 1},"<>X",D2:D{n_ - 1})'); ws.cell(n_, 4).number_format = '#,##0'
+    ws.cell(n_ + 2, 1, '※ 고칠 곳은 이 표에서 고치고, 이 파일을 다시 올려 [기록지 만들기]를 누르면 고친 내용으로 다시 만들어요. 빼고 싶은 줄은 [빼기] 칸에 X')
+    표경로 = os.path.join(out, f'지출확인표_{m}월.xlsx')
+    wx.save(표경로)
+
+    확인서경로 = None
+    쓸 = [it for it in items if not it['빼기']]
+    if 쓸:
+        확인서경로 = os.path.join(out, f'광진방과후_{m}월_지출내역확인서.hwpx')
+        n_i, tot, n_p = 확인서_만들기(확인서경로, yr, m, items)
+        print(f'지출내역확인서: {n_i}건 · 총 {tot:,}원 · 사진 {n_p}장')
+    for it in items:
+        if '확인필요' in it['상태']:
+            점검.append(('(지출)', it['날짜'], f"{it['금액']:,}원 {it['가게'] or it.get('확인서활동') or ''}: {it['상태']}"))
+
+    # 점검표
+    wc = openpyxl.Workbook(); s1 = wc.active; s1.title = '확인할 점'
+    s1.append(['누구', '날짜', '내용'])
+    for a, b, c in 점검:
+        s1.append([a, b or '', c])
+    _표_꾸미기(s1, [14, 12, 90])
+    s2 = wc.create_sheet('요약')
+    s2.append(['아동', '담당', '서비스일수', '총 시간', '내부', '외부', '협력', '송영'])
+    요약 = []
+    for cd in children:
+        rs = cd['records']
+        일수 = len([r for r in rs if r['acts']])
+        총, 내, 외, 협, 송 = (round(sum(r[k] for r in rs), 2) for k in ('hours', 'in_h', 'ext_h', 'coop_h', 'song_h'))
+        s2.append([cd['name'], cd['primary_staff'], 일수, 총, 내, 외, 협, 송])
+        요약.append(dict(아동=cd['name'], 담당=cd['primary_staff'], 서비스일수=일수, 인정일수=0, 총시간=총, 외부시간=외 + 협,
+                       통과=True))
+    _표_꾸미기(s2, [12, 12, 11, 10, 9, 9, 9, 9])
+    점검경로 = os.path.join(out, '점검표.xlsx')
+    wc.save(점검경로)
+    print(f'\n끝! 아동 {len(children)}명 · 영수증 {len(items)}건 · 확인할 점 {len(점검)}건')
+    추가 = [['지출 확인표 엑셀 받기', 표경로, f'지출확인표_{m}월.xlsx']]
+    if 확인서경로:
+        추가.insert(0, ['지출내역확인서(한글) 받기', 확인서경로, os.path.basename(확인서경로)])
+    return dict(월=m, 아동수=len(children), 전체파일=전체, 점검표=점검경로, 요약=요약, 추가파일=추가,
+                지출=[{k: (os.path.basename(v) if k == '사진' and v else v) for k, v in it.items() if k in ('날짜', '시간', '가게', '금액', '참여자', '상태', '사진', '확인서활동', '빼기')} for it in items])
+
+
+if __name__ == '__main__':
+    main()
