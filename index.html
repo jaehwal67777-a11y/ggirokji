@@ -422,7 +422,19 @@ async function runEngine(){
   function wipe(p){try{var ls=FS.readdir(p);for(var i=0;i<ls.length;i++){if(ls[i]==='.'||ls[i]==='..')continue;var q=p+'/'+ls[i],m=FS.stat(q).mode;if(FS.isDir(m)){wipe(q);FS.rmdir(q)}else FS.unlink(q)}}catch(e){}}
   FS.mkdirTree('/work'); wipe('/work');
   var gj=isGJ(), ocr={};
-  if(gj) ocr=await prepPhotos();
+  if(gj){
+    for(var xi=0;xi<state.files.length;xi++){
+      var xf=state.files[xi];
+      if(!/\.xls$/i.test(xf.name)||xf.small) continue;
+      try{
+        $('runState').textContent='옛날 엑셀(.xls)을 새 형식으로 바꾸는 중… '+xf.name;
+        if(!window.XLSX) await within(loadScript('https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js'),30000);
+        var wbx=XLSX.read(new Uint8Array(xf.bytes),{type:'array',cellDates:true,cellStyles:true});
+        xf.small=XLSX.write(wbx,{bookType:'xlsx',type:'array',cellDates:true}); xf.name=xf.name.replace(/\.xls$/i,'.xlsx');
+      }catch(e){ throw new Error('"'+xf.name+'" (.xls) 파일을 바꾸지 못했어요. 한셀이나 엑셀에서 .xlsx 로 저장해서 올려 주세요.'); }
+    }
+    ocr=await prepPhotos();
+  }
   state.files.concat(gj?(state.extra||[]):[]).forEach(function(f,i){
     if(/\.pdf$/i.test(f.name)) return;
     var nm=f.name.replace(/[\\/]/g,'_'); FS.writeFile('/work/'+nm,new Uint8Array(f.small||f.bytes));
@@ -614,7 +626,8 @@ function drawFiles(){
 async function addFiles(list){
   for(var i=0;i<list.length;i++){
     var f=list[i];
-    var okExt=/\.xlsx$/i.test(f.name)||(isGJ()&&/\.(jpe?g|png|hwpx|pdf)$/i.test(f.name));
+    var okExt=/\.xlsx$/i.test(f.name)||(isGJ()&&/\.(xls|jpe?g|png|hwpx|pdf)$/i.test(f.name));
+    if(/\.cell$/i.test(f.name)){ notify('"'+f.name+'" 은(는) 한셀 파일(.cell)이라 못 읽어요. 한셀에서 [다른 이름으로 저장] → 파일 형식을 "Excel 통합 문서(*.xlsx)"로 저장해서 올려 주세요.'); continue; }
     if(!okExt){ notify(isGJ()&&/\.heic$/i.test(f.name)?'"'+f.name+'" 은(는) 아이폰 사진(HEIC)이라 못 읽어요. JPG로 저장해서 올려 주세요.':'"'+f.name+'" 은(는) 엑셀(.xlsx) 파일이 아니라서 뺐어요. 한글 파일은 엑셀로 저장해서 올려 주세요.'); continue; }
     if(/^~\$/.test(f.name)) continue;
     state.files=state.files.filter(function(x){return x.name!==f.name&&x.name!==f.name.replace(/\.(png|jpe?g)$/i,'.jpg')});
@@ -636,9 +649,9 @@ function refresh(){
   $('monthBox').hidden=!gj; $('tcBox').hidden=!gj; $('evBox').hidden=gj;
   if(gj&&!$('tcStart').options.length){$('tcStart').innerHTML=$('evStart').innerHTML;$('tcEnd').innerHTML=$('evEnd').innerHTML;$('tcStart').value='16';$('tcEnd').value='17';}
   if(gj) drawTeach();
-  $('picker').setAttribute('accept',gj?'.xlsx,.jpg,.jpeg,.png,.pdf,.hwpx':'.xlsx');
+  $('picker').setAttribute('accept',gj?'.xlsx,.xls,.cell,.jpg,.jpeg,.png,.pdf,.hwpx':'.xlsx');
   $('dropT').textContent=gj?'여기에 파일을 끌어다 놓거나 눌러서 고르세요':'여기에 엑셀 파일을 끌어다 놓거나 눌러서 고르세요';
-  $('dropS').textContent=gj?'꼭: 바우처 결제 엑셀 · 시간표 엑셀 · 영수증 사진(JPG·PNG) 또는 영수증 PDF  /  있으면: 카드 이용내역 엑셀 · 안전교육 엑셀':'결제내역, 시간표, 현양식 3개를 한꺼번에 올리면 돼요 (.xlsx)';
+  $('dropS').textContent=gj?'꼭: 바우처 결제 엑셀 · 시간표 엑셀 · 영수증 사진(JPG·PNG) 또는 영수증 PDF  /  있으면: 카드 이용내역 · 안전교육 엑셀  (한셀은 .xlsx로 저장)':'결제내역, 시간표, 현양식 3개를 한꺼번에 올리면 돼요 (.xlsx)';
   $('fileHint').textContent=gj?'영수증은 사진 여러 장이나 스캔한 PDF 그대로 올리면 돼요(옆으로 누운 것도 바로 세워요). 카드 이용내역을 같이 올리면 금액을 카드 내역으로 한 번 더 확인해요. 지출 엑셀은 안 만들어도 돼요.':'한글(HWP) 파일은 엑셀로 저장한 뒤 올려 주세요. 종류는 파일 안의 내용으로 알아서 찾아요.';
   $('run').disabled=!(state.py&&state.service&&state.files.length>=2&&!state.busy);
   if(!state.py && state.service) $('runState').textContent='엔진 준비가 끝나면 누를 수 있어요';
