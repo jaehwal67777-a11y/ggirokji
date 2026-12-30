@@ -203,6 +203,61 @@ pre.log{margin:0;max-height:260px;overflow:auto;background:var(--code);border-ra
         <h3 style="font-size:.95rem;margin:14px 0 4px">지금 들어가 있는 것 <span class="sub">(바뀌었으면 [빼기] 누르고 새로 넣으세요)</span></h3>
         <div id="tcList" class="evList"></div>
       </details>
+      <details class="cat ev" id="ndSet" hidden open style="margin-bottom:12px">
+        <summary>⚙️ 노원 주간 설정 <span class="sub">(누구나 여기서 고치면 돼요 · 한 번 넣으면 다음 달에도 그대로)</span></summary>
+        <div class="gjCard">
+          <h3>🚐 송영 시간 <span class="sub">(정한 사람만 이 시간으로. 안 정한 사람은 지금처럼 활동 바로 앞 1시간)</span></h3>
+          <div class="gjRow"><input type="text" id="nsName" placeholder="이름" style="width:100px">
+            <select id="nsA"></select> ~ <select id="nsB"></select><button class="ghost" type="button" id="nsAdd">넣기</button></div>
+          <div class="chips" id="nsList"></div>
+        </div>
+        <div class="gjCard">
+          <h3>🙅 불참 사유 <span class="sub">(결제가 없는 평일에 적는 사유)</span></h3>
+          <p class="hint" style="margin:0 0 6px">평소에는 아래 사유가 <b>돌아가며(랜덤)</b> 들어가요.</p>
+          <div class="gjRow"><input type="text" id="nrText" placeholder="예: 이용자 컨디션 난조" style="width:220px"><button class="ghost" type="button" id="nrAdd">넣기</button></div>
+          <div class="chips" id="nrList"></div>
+          <p class="hint" style="margin:10px 0 6px"><b>그날 안 온 사람 모두</b> 같은 사유 (예: 탁구대회)</p>
+          <div class="gjRow"><input type="text" id="ndDate" placeholder="날짜 예: 9/17" style="width:110px"><input type="text" id="ndText" placeholder="예: 탁구대회" style="width:180px"><button class="ghost" type="button" id="ndAdd">넣기</button></div>
+          <div class="chips" id="ndList"></div>
+          <p class="hint" style="margin:10px 0 6px"><b>한 사람만</b> 그날 사유</p>
+          <div class="gjRow"><input type="text" id="npName" placeholder="이름" style="width:100px"><input type="text" id="npDate" placeholder="날짜 예: 9/3" style="width:100px"><input type="text" id="npText" placeholder="예: 병원 진료" style="width:160px"><button class="ghost" type="button" id="npAdd">넣기</button></div>
+          <div class="chips" id="npList"></div>
+          <div class="gjRow" style="margin-top:8px">적는 모양 <input type="text" data-nk="불참_문구" data-def="불참 (사유:{사유})" style="width:180px"> <span class="sub">({사유} 자리에 사유가 들어가요)</span></div>
+        </div>
+        <div class="gjCard">
+          <h3>📝 계획시간 축소 사유</h3>
+          <div class="gjRow"><input type="text" id="nzName" placeholder="이름" style="width:100px"><input type="text" id="nzText" placeholder="예: 탁구장" style="width:220px"><button class="ghost" type="button" id="nzAdd">넣기 · 고치기</button></div>
+          <div class="chips" id="nzList"></div>
+          <p class="hint" style="margin:10px 0 6px">위에 없는 사람에게 돌아가며 넣을 사유</p>
+          <div class="gjRow"><input type="text" id="nzrText" placeholder="예: 개인 일정" style="width:220px"><button class="ghost" type="button" id="nzrAdd">넣기</button></div>
+          <div class="chips" id="nzrList"></div>
+        </div>
+        <div class="gjCard">
+          <h3>💬 이용자 요구사항</h3>
+          <label class="tg"><input type="checkbox" data-nk="요구사항_자동" data-def="1"> 안 적은 사람은 그 달 활동으로 <b>자동</b>으로 써요 (예: 요리 더 하고 싶어 함.)</label>
+          <div class="gjRow"><input type="text" id="nqName" placeholder="이름" style="width:100px"><input type="text" id="nqText" placeholder="예: 볼링 더 하고 싶어 함." style="width:260px"><button class="ghost" type="button" id="nqAdd">넣기 · 고치기</button></div>
+          <div class="chips" id="nqList"></div>
+        </div>
+        <div class="gjCard">
+          <h3>👥 그룹 · 정해진 사람만 하는 활동</h3>
+          <label class="tg"><input type="checkbox" data-nk="그룹_맞추기" data-def="1"> 같은 날 같은 선생님 그룹은 활동을 똑같이 맞추기</label>
+          <div class="gjRow"><input type="text" id="naAct" placeholder="활동 예: 네일아트" style="width:140px"><input type="text" id="naWho" placeholder="이름 (여럿이면 쉼표로)" style="width:220px"><button class="ghost" type="button" id="naAdd">넣기 · 고치기</button></div>
+          <div class="chips" id="naList"></div>
+        </div>
+        <div class="gjCard">
+          <h3>📅 한 달에 한 번 · 하루만 하는 활동 <span class="sub">(클라이밍, 밤따기, 파티 등)</span></h3>
+          <div class="gjRow"><input type="text" id="nmName" placeholder="이름 예: 클라이밍" style="width:130px">
+            <div class="seg" id="nmWhen"><button type="button" data-v="날짜" aria-pressed="true">날짜 하루</button><button type="button" data-v="매달" aria-pressed="false">매달 ○째 주</button></div></div>
+          <div class="gjRow" id="nmDateRow"><input type="text" id="nmDate" placeholder="날짜 예: 10/22" style="width:110px"></div>
+          <div class="gjRow" id="nmWeekRow" hidden><select id="nmWeek"><option value="1">첫째</option><option value="2">둘째</option><option value="3">셋째</option><option value="4">넷째</option><option value="5">다섯째</option></select> 주
+            <select id="nmDow"><option>월</option><option>화</option><option>수</option><option>목</option><option>금</option></select>요일</div>
+          <div class="gjRow"><select id="nmA"></select> ~ <select id="nmB"></select>
+            <div class="seg" id="nmKind"><button type="button" data-v="외부" aria-pressed="true">외부</button><button type="button" data-v="내부" aria-pressed="false">센터 안(내부)</button><button type="button" data-v="협력" aria-pressed="false">협력기관(협)</button></div></div>
+          <div class="gjRow"><input type="text" id="nmWho" placeholder="이용자 (쉼표로. 비우면 모두)" style="width:240px"> 또는 인원 <input type="number" id="nmCnt" min="0" style="width:70px">명 <button class="ghost" type="button" id="nmAdd">넣기</button></div>
+          <div class="chips" id="nmList"></div>
+        </div>
+        <p class="hint" style="margin-top:8px">고친 내용은 이 컴퓨터 브라우저에 저장돼요. 다른 컴퓨터에서 쓰면 그 컴퓨터에서 한 번 더 맞춰 주세요.</p>
+      </details>
       <details class="cat ev" id="songSet" hidden open style="margin-bottom:12px">
         <summary>🚐 송영 설정 <span class="sub">(한 번 넣어 두면 다음 달에도 그대로 써요)</span></summary>
         <p class="hint" style="margin:6px 0 0">외부활동 없는 날의 주유·차량정비 영수증은 <b>송영 지출내역확인서</b>로 들어가요 (외부활동 날은 방과후 지출로). 그래서 시간표·영수증도 같이 올려 주세요.</p>
@@ -812,6 +867,51 @@ $('sealFile').addEventListener('change',function(){ var f=this.files&&this.files
   img.src=url; this.value=''; });
 $('sealDel').addEventListener('click',function(){ try{localStorage.removeItem(sealKey()); if(state.branch==='gwangjin')localStorage.removeItem('gj-seal')}catch(e){} drawSeal(); });
 
+/* ===== 노원 주간 설정판 ===== */
+var NDWHY={'송영_시각':'이용자마다 송영 시간','불참_사유':'결제 없는 평일 불참 사유 (돌아가며)','불참_날짜지정':'그날 안 온 사람 모두 같은 불참 사유','불참_지정':'한 사람만 그날 불참 사유','불참_문구':'불참 적는 모양',
+  '축소사유_지정':'이용자마다 계획시간 축소 사유','축소사유_돌려쓰기':'축소사유 없는 사람에게 돌아가며','요구사항_지정':'이용자마다 요구사항','요구사항_자동':'요구사항 자동으로 쓰기','그룹_맞추기':'같은 그룹은 같은 활동','활동_하는_사람':'정해진 사람만 하는 활동','월간_활동':'한 달에 한 번·하루만 하는 활동'};
+function hhOpts(sel,from,to,def){sel.innerHTML='';for(var h=from;h<=to;h+=0.5){var o=document.createElement('option');o.value=h;o.textContent=(h|0)+'시'+(h%1?' 30분':'');sel.appendChild(o)}sel.value=def}
+hhOpts($('nsA'),7,17,8);hhOpts($('nsB'),7.5,18,9);hhOpts($('nmA'),8,18,10);hhOpts($('nmB'),8.5,19,12);
+function hhTxt(h){h=Number(h);return (h|0)+(h%1?':30':'')}
+function ndSave(k,v){cfgSet(k,pyStr(v),NDWHY[k]);drawND()}
+function drawND(){
+  Array.prototype.forEach.call($('ndSet').querySelectorAll('[data-nk]'),function(inp){var k=inp.getAttribute('data-nk'),d=inp.getAttribute('data-def');
+    if(inp.type==='checkbox'){var v=gjVal(k,d==='1');inp.checked=!!v}else if(document.activeElement!==inp){inp.value=gjVal(k,d)}});
+  var ns=gjVal('송영_시각',{}),nk=Object.keys(ns); chipList($('nsList'),nk,function(k){return k+' : '+ns[k]},function(i){delete ns[nk[i]];ndSave('송영_시각',ns)});
+  var nr=gjVal('불참_사유',['이용자 컨디션 난조','활동보조 일정 조율','학부모 일정 조율']); if(!Array.isArray(nr))nr=[nr]; chipList($('nrList'),nr,function(x){return x},function(i){nr.splice(i,1);ndSave('불참_사유',nr)});
+  var nd=gjVal('불참_날짜지정',{}),dk=Object.keys(nd); chipList($('ndList'),dk,function(k){return k+' : '+nd[k]},function(i){delete nd[dk[i]];ndSave('불참_날짜지정',nd)});
+  var np=gjVal('불참_지정',{}),pl=[]; Object.keys(np).forEach(function(n){Object.keys(np[n]||{}).forEach(function(d){pl.push([n,d,np[n][d]])})});
+  chipList($('npList'),pl,function(x){return x[0]+' '+x[1]+' : '+x[2]},function(i){var x=pl[i];delete np[x[0]][x[1]];if(!Object.keys(np[x[0]]).length)delete np[x[0]];ndSave('불참_지정',np)});
+  var nz=gjVal('축소사유_지정',{}),zk=Object.keys(nz).filter(function(k){return nz[k]}); chipList($('nzList'),zk,function(k){return k+' : '+nz[k]},function(i){delete nz[zk[i]];ndSave('축소사유_지정',nz)});
+  var nzr=gjVal('축소사유_돌려쓰기',[]); chipList($('nzrList'),nzr,function(x){return x},function(i){nzr.splice(i,1);ndSave('축소사유_돌려쓰기',nzr)});
+  var nq=gjVal('요구사항_지정',{}),qk=Object.keys(nq).filter(function(k){return nq[k]}); chipList($('nqList'),qk,function(k){return k+' : '+nq[k]},function(i){delete nq[qk[i]];ndSave('요구사항_지정',nq)});
+  var na=gjVal('활동_하는_사람',{}),ak=Object.keys(na); chipList($('naList'),ak,function(k){return k+' : '+(na[k]||[]).join(', ')},function(i){delete na[ak[i]];ndSave('활동_하는_사람',na)});
+  var nm=gjVal('월간_활동',[]); if(!Array.isArray(nm))nm=[];
+  chipList($('nmList'),nm,function(x){var w=x['날짜']?x['날짜']:(['','첫째','둘째','셋째','넷째','다섯째'][x['주차']]||x['주차'])+' 주 '+(x['요일']||'')+'요일';
+    return x['이름']+' · '+w+' '+hhTxt(x['시작'])+'~'+hhTxt(x['끝'])+'시'+(x['협력']?' · 협력':(x['외부']===false?' · 내부':' · 외부'))+(x['이용자']&&x['이용자'].length?' · '+x['이용자'].join(', '):(x['인원']?' · '+x['인원']+'명':''))},
+    function(i){nm.splice(i,1);ndSave('월간_활동',nm)});
+}
+Array.prototype.forEach.call(document.querySelectorAll('#ndSet [data-nk]'),function(inp){inp.addEventListener('change',function(){var k=inp.getAttribute('data-nk');cfgSet(k,inp.type==='checkbox'?(inp.checked?'True':'False'):pyStr(inp.value),NDWHY[k]);drawND()})});
+function v_(id){return ($(id).value||'').trim()}
+function mdOk(t){var m=/^(\d{1,2})\s*[\/.\-월]\s*(\d{1,2})/.exec(t);return m?(+m[1])+'/'+(+m[2]):''}
+$('nsAdd').addEventListener('click',function(){var n=v_('nsName');if(!n)return;var a=+$('nsA').value,b=+$('nsB').value;if(b<=a){alert('끝 시간이 시작보다 늦어야 해요');return}var o=gjVal('송영_시각',{});o[n]=hhTxt(a)+'-'+hhTxt(b);$('nsName').value='';ndSave('송영_시각',o)});
+$('nrAdd').addEventListener('click',function(){var t=v_('nrText');if(!t)return;var L=gjVal('불참_사유',['이용자 컨디션 난조','활동보조 일정 조율','학부모 일정 조율']);if(!Array.isArray(L))L=[L];if(L.indexOf(t)<0)L.push(t);$('nrText').value='';ndSave('불참_사유',L)});
+$('ndAdd').addEventListener('click',function(){var d=mdOk(v_('ndDate')),t=v_('ndText');if(!d||!t){alert('날짜(예: 9/17)와 사유를 적어 주세요');return}var o=gjVal('불참_날짜지정',{});o[d]=t;$('ndDate').value='';$('ndText').value='';ndSave('불참_날짜지정',o)});
+$('npAdd').addEventListener('click',function(){var n=v_('npName'),d=mdOk(v_('npDate')),t=v_('npText');if(!n||!d||!t){alert('이름, 날짜(예: 9/3), 사유를 모두 적어 주세요');return}var o=gjVal('불참_지정',{});o[n]=o[n]||{};o[n][d]=t;$('npName').value='';$('npDate').value='';$('npText').value='';ndSave('불참_지정',o)});
+$('nzAdd').addEventListener('click',function(){var n=v_('nzName'),t=v_('nzText');if(!n||!t)return;var o=gjVal('축소사유_지정',{});o[n]=t;$('nzName').value='';$('nzText').value='';ndSave('축소사유_지정',o)});
+$('nzrAdd').addEventListener('click',function(){var t=v_('nzrText');if(!t)return;var L=gjVal('축소사유_돌려쓰기',[]);if(L.indexOf(t)<0)L.push(t);$('nzrText').value='';ndSave('축소사유_돌려쓰기',L)});
+$('nqAdd').addEventListener('click',function(){var n=v_('nqName'),t=v_('nqText');if(!n||!t)return;var o=gjVal('요구사항_지정',{});o[n]=t;$('nqName').value='';$('nqText').value='';ndSave('요구사항_지정',o)});
+$('naAdd').addEventListener('click',function(){var a=v_('naAct'),w=v_('naWho').split(/[,，、\s]+/).filter(Boolean);if(!a||!w.length)return;var o=gjVal('활동_하는_사람',{});o[a]=w;$('naAct').value='';$('naWho').value='';ndSave('활동_하는_사람',o)});
+var nmWhenV='날짜',nmKindV='외부';
+segInit('nmWhen',function(v){nmWhenV=v;$('nmDateRow').hidden=v!=='날짜';$('nmWeekRow').hidden=v==='날짜'});
+segInit('nmKind',function(v){nmKindV=v});
+$('nmAdd').addEventListener('click',function(){var n=v_('nmName');if(!n){alert('활동 이름을 적어 주세요');return}var a=+$('nmA').value,b=+$('nmB').value;if(b<=a){alert('끝 시간이 시작보다 늦어야 해요');return}
+  var x={'이름':n,'시작':a,'끝':b};
+  if(nmWhenV==='날짜'){var d=mdOk(v_('nmDate'));if(!d){alert('날짜를 적어 주세요 (예: 10/22)');return}x['날짜']=d}else{x['요일']=$('nmDow').value;x['주차']=+$('nmWeek').value}
+  if(nmKindV==='내부')x['외부']=false; if(nmKindV==='협력')x['협력']=true;
+  var w=v_('nmWho').split(/[,，、\s]+/).filter(Boolean),c=parseInt($('nmCnt').value,10); if(w.length)x['이용자']=w; else if(c>0)x['인원']=c;
+  var L=gjVal('월간_활동',[]);if(!Array.isArray(L))L=[];L.push(x);$('nmName').value='';$('nmDate').value='';$('nmWho').value='';$('nmCnt').value='';ndSave('월간_활동',L)});
+
 /* ===== 송영 설정판 ===== */
 var SGDEF={'방과후':{'2인그룹':17270,'3인그룹':15540,'4인그룹':13820},'주간':{'1인집중':25910,'2인그룹':17270,'3인그룹':13820}}, sgSvcV='방과후';
 var SGWHY={'송영_그룹단가':'송영 비용 계산에 쓰는 그룹단가 (1시간)','송영_동승자':'차량운행일지 동승자 (센터장)','송영_아이그룹':'아이마다 그룹 직접 정하기','송영_차량번호':'차량운행일지 차량번호','송영_차종':'차량운행일지 차종','송영_운전원':'늘 운전하는 선생님 (결제한 선생님은 동승자)','송영_운전하는_선생님':'이 선생님이 결제한 날은 그 선생님이 운전원',
@@ -929,12 +1029,14 @@ drop.addEventListener('drop',function(e){addFiles(Array.prototype.slice.call(e.d
 
 function refresh(){
   var gj=isGJ();
-  var song=gj&&state.service==='song';
+  var song=gj&&state.service==='song'; var nd=state.branch==='nowon'&&state.service==='day';
+  $('ndSet').hidden=!nd; if(nd) drawND();
   $('monthBox').hidden=!gj; $('tcBox').hidden=!gj||song; $('gjSet').hidden=!gj||song; $('songSet').hidden=!song; $('evBox').hidden=gj;
   if(!state.busy) $('run').textContent=song?'송영 서류 만들기':'기록지 만들기';
   if(song) drawSong();
-  $('cfgSum').innerHTML=gj?'🔧 고급: 설정 글 직접 보기 <span class="sub">(컴퓨터 잘 아는 분만. 보통은 위 ⚙️ 광진 설정만 쓰면 돼요)</span>':'이 지점 설정 보기·고치기 <span class="sub">(보통은 안 건드려도 돼요)</span>';
-  if(gj) $('cfgBox').open=false;
+  var _nd=state.branch==='nowon'&&state.service==='day';
+  $('cfgSum').innerHTML=(gj||_nd)?'🔧 고급: 설정 글 직접 보기 <span class="sub">(컴퓨터 잘 아는 분만. 보통은 위 ⚙️ 설정만 쓰면 돼요)</span>':'이 지점 설정 보기·고치기 <span class="sub">(보통은 안 건드려도 돼요)</span>';
+  if(gj||_nd) $('cfgBox').open=false;
   if(gj&&!$('tcStart').options.length){$('tcStart').innerHTML=$('evStart').innerHTML;$('tcEnd').innerHTML=$('evEnd').innerHTML;$('tcStart').value='16';$('tcEnd').value='17';}
   if(gj){ drawTeach(); drawGJ(); tcPreview(); }
   var bo=branchObj(); $('sealCard').hidden=!bo; if(bo){ $('sealWho').textContent=bo.name+'점'; drawSeal(); }
