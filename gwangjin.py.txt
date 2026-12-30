@@ -55,7 +55,9 @@ except ImportError:
 송영_차종 = '카니발'
 송영_운전원 = ''               # 늘 운전하는 선생님. 결제한 선생님은 동승자로 들어가요
 송영_운전하는_선생님 = []       # 이 선생님이 결제한 날은 그 선생님이 운전원, 위의 송영_운전원이 동승자
-송영_대신_동승자 = ''           # 결제한 선생님이 송영_운전원과 같은 사람일 때 동승자 칸에 넣을 사람
+송영_대신_동승자 = ''           # (예전 설정, 지금은 안 써요)
+송영_동승자 = '박윤정'          # 차량운행일지 동승자 (센터장). 운전원은 그날 송영을 결제한 선생님
+송영_아이그룹 = {}              # 아이마다 그룹 직접 정하기. 비우면 바우처 결제 금액(1시간 단가)으로 찾아요. 예: {'홍길동': '3인그룹'}
 송영_방향 = {}                 # 아이마다 '등원' / '하원' 고정. 비우면 결제 시각으로 정해요(소급결제는 하원)
 송영_탑승인원_뒤 = ' 외 2명'
 송영_급여유형 = {'방과후': '월 66시간', '주간': '기본형'}
@@ -69,7 +71,7 @@ except ImportError:
             '그룹_같은활동', '시작_30분부터', '시작_다음정시부터', '차량비는_외부활동', '시간표_특별활동_찾기', '활동이름_바꾸기',
             '자율활동_넣기', '자율활동_종류', '자율활동_이름', '송영_주유비_따로',
             '송영_서류', '송영_주소', '송영_기관이름', '송영_차량번호', '송영_차종', '송영_운전원', '송영_운전하는_선생님',
-            '송영_대신_동승자', '송영_방향', '송영_탑승인원_뒤', '송영_급여유형', '송영_그룹단가', '송영_최대시간', '송영_비용']
+            '송영_대신_동승자', '송영_방향', '송영_탑승인원_뒤', '송영_급여유형', '송영_그룹단가', '송영_최대시간', '송영_비용', '송영_동승자', '송영_아이그룹']
 설정_설명 = {
     '처리할_월': "만들 달. 0이면 결제내역에서 가장 마지막 달을 만들어요. 예: 11",
     '외부강사는_내부': "True = '(외부강사)' 수업은 내부 시간으로 세요. False = 예전처럼 외부로 세요",
@@ -105,6 +107,8 @@ except ImportError:
     '송영_급여유형': "제공현황 '급여유형' 칸 글. 예: {'방과후': '월 66시간', '주간': '기본형'}",
     '송영_그룹단가': "송영 비용 계산에 쓰는 그룹단가",
     '송영_최대시간': "한 달 송영 최대 인정시간 (넘으면 점검표에 알려요)",
+    '송영_동승자': "차량운행일지 동승자 (센터장). 운전원 칸에는 그날 송영을 결제한 선생님이 들어가요",
+    '송영_아이그룹': "아이마다 그룹 직접 정하기. 예: {'홍길동': '3인그룹'}",
     '송영_비용': "'결제금액' = 비용 칸에 바우처로 실제 결제된 금액 합 / '시간x단가' = 송영시간 × 그룹단가",
 }
 
@@ -2650,14 +2654,14 @@ def _줄에_있음(row, keys):
 
 
 def 파일_분류(폴더='.'):
-    out = dict(바우처=None, 시간표=None, 안전교육=None, 지출엑셀=[], 카드내역=[], 한글=[], 사진=[], 모름=[])
+    out = dict(바우처=None, 시간표=None, 안전교육=None, 결제표=None, 지출엑셀=[], 카드내역=[], 한글=[], 사진=[], 모름=[])
     for fn in sorted(os.listdir(폴더)):
         p = os.path.join(폴더, fn)
         low = fn.lower()
         if fn.startswith(('~$', '_')) or fn == '지점설정.txt' or os.path.isdir(p):
             continue
         if low.endswith(('.jpg', '.jpeg', '.png')):
-            if os.path.splitext(os.path.basename(p))[0] == '직인':
+            if os.path.splitext(os.path.basename(p))[0] in ('직인', '담당자도장', '시설장도장'):
                 continue                      # 직인 그림은 영수증이 아니에요
             out['사진'].append(p); continue
         if low.endswith(('.hwpx', '.hwp')):
@@ -2670,7 +2674,10 @@ def 파일_분류(폴더='.'):
             out['모름'].append(fn); continue
         names = wb.sheetnames
         종류 = None
-        if any('안전교육' in s for s in names):
+        머리글 = ' '.join(str(c or '') for ws_ in wb.worksheets[:4] for r_ in ws_.iter_rows(min_row=1, max_row=6, values_only=True) for c in r_)
+        if '결제표' in 머리글 and ('이용자' in 머리글 or '결제코드' in 머리글) and '대상자명' not in 머리글:
+            종류 = '결제표'
+        elif any('안전교육' in s for s in names):
             종류 = '안전교육'
         elif any(re.search(r'\d+월\s*\((방과후|주간)\)', s) for s in names) or any('요구사항' in s for s in names):
             종류 = '시간표'
@@ -2691,7 +2698,7 @@ def 파일_분류(폴더='.'):
                 for ws in wb.worksheets[:3]:
                     if any(re.search(r'\d+/\d+~\d+/\d+', str(ws.cell(r, 1).value or '')) for r in range(1, 30)):
                         종류 = '시간표'; break
-        if 종류 in ('바우처', '시간표', '안전교육'):
+        if 종류 in ('바우처', '시간표', '안전교육', '결제표'):
             if out[종류] is None:
                 out[종류] = p
             else:
@@ -4068,7 +4075,10 @@ def 확인서_만들기(out_path, yr, m, items, 송영=None):
     new = ET.Element(sec1.tag, sec1.attrib)
     for ch in list(sec1):
         new.append(ch)
-    bins = [('BinData/image1.png', b['_stamp'], 'image1', 'image/png')]
+    stamp = b['_stamp']
+    if 송영 and os.path.exists('담당자도장.png'):
+        stamp = open('담당자도장.png', 'rb').read()
+    bins = [('BinData/image1.png', stamp, 'image1', 'image/png')]
     nid, iid = 1300000000, 200000000
     for k, it in enumerate(쓸):
         page = deepcopy(sec2)
@@ -4364,7 +4374,9 @@ class _표:
                 for i, ln in enumerate(lines):
                     inner = f'<hp:run charPrIDRef="{cp}"><hp:t>{_x(ln)}</hp:t></hp:run>' if ln else f'<hp:run charPrIDRef="{cp}" />'
                     if i == 0 and c_['pic'] and 그림:
-                        inner = f'<hp:run charPrIDRef="{cp}">{그림()}<hp:t /></hp:run>'
+                        gx = 그림(c_['pic'])
+                        if gx:
+                            inner = f'<hp:run charPrIDRef="{cp}">{gx}<hp:t /></hp:run>'
                     ps.append(f'<hp:p id="2147483648" paraPrIDRef="{pp}" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0">{inner}{_LS}</hp:p>')
                 out.append(f'<hp:tc name="" header="0" hasMargin="1" protect="0" editable="0" dirty="0" borderFillIDRef="{bf}">'
                            '<hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="CENTER" linkListIDRef="0" linkListNextIDRef="0" '
@@ -4393,8 +4405,8 @@ def _결재표(모양, 제목, 날짜글, 그림):
     t.칸(0, 0, 제목, rs=2, size=15, bold=True, bd=(2, 2, 2, 0))
     t.칸(0, 1, '담당자', size=9, bd=(2, 1, 2, 1))
     t.칸(0, 2, '시설장', size=9, bd=(1, 2, 2, 1))
-    t.칸(1, 1, '', rs=2, pic=True, bd=(2, 1, 1, 2))
-    t.칸(1, 2, '', rs=2, bd=(1, 2, 1, 2))
+    t.칸(1, 1, '', rs=2, pic='담당', bd=(2, 1, 1, 2))
+    t.칸(1, 2, '', rs=2, pic='시설장', bd=(1, 2, 1, 2))
     t.칸(2, 0, 날짜글, size=10, bold=True, bd=(2, 2, 0, 2))
     return t.xml(그림)
 
@@ -4406,16 +4418,35 @@ def 송영서류_만들기(out_path, yr, m, 종류, trips, 점검):
     stamp_tpl = re.search(r'<hp:pic .*?</hp:pic>', b['page2_xml'], re.S).group(0)
     n_pic = [0]
 
-    def 도장():
+    도장들 = {}
+    for 누구, 파일, iid in (('담당', '담당자도장.png', 'image1'), ('시설장', '시설장도장.png', 'image2')):
+        if os.path.exists(파일):
+            data = open(파일, 'rb').read()
+            pw, ph = _jpeg크기(data)
+            if pw and ph:
+                도장들[누구] = (iid, data, pw, ph)
+
+    def 도장(누구='담당'):
+        if 누구 not in 도장들:
+            return ''
+        iid, _, pw, ph = 도장들[누구]
         n_pic[0] += 1
+        ow, oh = pw * 75, ph * 75
+        r = min(3300 / ow, 3300 / oh)
+        cw, ch = max(1, int(ow * r)), max(1, int(oh * r))
         x = re.sub(r'<hp:pic id="\d+"', f'<hp:pic id="{1600000000 + n_pic[0]}"', stamp_tpl)
         x = re.sub(r'instid="\d+"', f'instid="{1700000000 + n_pic[0]}"', x)
-        cw, ch = 3300, 4125
+        x = re.sub(r'<hp:orgSz width="\d+" height="\d+" />', f'<hp:orgSz width="{ow}" height="{oh}" />', x)
         x = re.sub(r'<hp:curSz width="\d+" height="\d+" />', f'<hp:curSz width="{cw}" height="{ch}" />', x)
         x = re.sub(r'<hp:sz width="\d+" widthRelTo="ABSOLUTE" height="\d+"', f'<hp:sz width="{cw}" widthRelTo="ABSOLUTE" height="{ch}"', x)
         x = re.sub(r'centerX="\d+" centerY="\d+"', f'centerX="{cw // 2}" centerY="{ch // 2}"', x)
-        x = re.sub(r'<hc:scaMatrix e1="[^"]+"', f'<hc:scaMatrix e1="{cw / 12000:.6f}"', x)
-        x = re.sub(r'(<hc:scaMatrix [^>]*?e5=")[^"]+"', lambda mm: mm.group(1) + f'{ch / 15000:.6f}"', x)
+        x = re.sub(r'<hc:scaMatrix e1="[^"]+"', f'<hc:scaMatrix e1="{cw / ow:.6f}"', x)
+        x = re.sub(r'(<hc:scaMatrix [^>]*?e5=")[^"]+"', lambda mm: mm.group(1) + f'{ch / oh:.6f}"', x)
+        x = re.sub(r'binaryItemIDRef="\w+"', f'binaryItemIDRef="{iid}"', x)
+        for a, v in (('pt1', (ow, 0)), ('pt2', (ow, oh)), ('pt3', (0, oh))):
+            x = re.sub(rf'<hc:{a} x="\d+" y="\d+" />', f'<hc:{a} x="{v[0]}" y="{v[1]}" />', x)
+        x = re.sub(r'<hp:imgClip [^>]*/>', f'<hp:imgClip left="0" right="{ow}" top="0" bottom="{oh}" />', x)
+        x = re.sub(r'<hp:imgDim [^>]*/>', f'<hp:imgDim dimwidth="{ow}" dimheight="{oh}" />', x)
         x = re.sub(r'<hp:pos [^>]*/>', '<hp:pos treatAsChar="1" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" '
                    'vertRelTo="PARA" horzRelTo="COLUMN" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0" />', x)
         return x
@@ -4428,7 +4459,7 @@ def 송영서류_만들기(out_path, yr, m, 종류, trips, 점검):
     for t in trips:
         묶음.setdefault((t['이름'], t['방향'], t['시간']), []).append(t)
     이름들 = list(dict.fromkeys(t['이름'] for t in trips))
-    그룹 = {nm: (_송영_그룹([t for t in trips if t['이름'] == nm], 종류) or '') for nm in 이름들}
+    그룹 = {nm: (송영_아이그룹.get(nm) or _송영_그룹([t for t in trips if t['이름'] == nm], 종류) or '') for nm in 이름들}
     단가표 = 송영_그룹단가.get(종류, {})
     줄들 = []
     for (nm, 방향, h1), ts in sorted(묶음.items(), key=lambda kv: (이름들.index(kv[0][0]), kv[0][1] != '등원', kv[0][2])):
@@ -4542,7 +4573,10 @@ def 송영서류_만들기(out_path, yr, m, 종류, trips, 점검):
                     continue
                 d = datetime.date(yr, m, x['날'])
                 운전, 동승 = _송영_사람(x['인력'])
-                t.칸(r, 1, f"{m}.{x['날']}({_요일[d.weekday()]})", size=9)
+                일시 = f"{m}.{x['날']}({_요일[d.weekday()]})"
+                if x.get('계획시작') is not None:
+                    일시 += f"\n{x['계획시작'] // 60:02d}:{x['계획시작'] % 60:02d}~{x['계획끝'] // 60:02d}:{x['계획끝'] % 60:02d}"
+                t.칸(r, 1, 일시, size=9)
                 t.칸(r, 2, f"{nm}{송영_탑승인원_뒤}", size=9)
                 t.칸(r, 3, 장소, size=8)
                 t.칸(r, 4, 방향, size=9)
@@ -4567,6 +4601,8 @@ def 송영서류_만들기(out_path, yr, m, 종류, trips, 점검):
     sec_xml = ns_open + 첫 + ''.join(body) + '</hs:sec>'
     header = 모양.결과()
     hpf = b['content_hpf'].replace('<opf:title>방과후 지출 내역 확인서</opf:title>', f'<opf:title>{서비스} 송영서비스 {m}월</opf:title>')
+    hpf = hpf.replace('<opf:item id="image1" href="BinData/image1.png" media-type="image/png" isEmbeded="1"/>',
+                      ''.join(f'<opf:item id="{iid}" href="BinData/{iid}.png" media-type="image/png" isEmbeded="1"/>' for iid, _, _, _ in 도장들.values()))
     prv = f'{서비스} 송영서비스 제공현황 {날짜글}\r\n이용자: {", ".join(이름들)}\r\n총 {_시간글(총시간)} · {총비용:,}원'
     with zipfile.ZipFile(out_path, 'w') as zf:
         zi = zipfile.ZipInfo('mimetype'); zi.compress_type = zipfile.ZIP_STORED
@@ -4577,8 +4613,9 @@ def 송영서류_만들기(out_path, yr, m, 종류, trips, 점검):
             zf.writestr(zi, data if isinstance(data, bytes) else data.encode('utf-8'))
         w('version.xml', b['version_xml'])
         w('Contents/header.xml', header)
-        zi = zipfile.ZipInfo('BinData/image1.png'); zi.compress_type = zipfile.ZIP_STORED
-        zf.writestr(zi, b['_stamp'])
+        for 누구, (iid, data, _, _) in 도장들.items():
+            zi = zipfile.ZipInfo(f'BinData/{iid}.png'); zi.compress_type = zipfile.ZIP_STORED
+            zf.writestr(zi, data)
         w('Contents/section0.xml', sec_xml)
         w('Preview/PrvText.txt', prv)
         w('settings.xml', b['settings_xml'])
@@ -4590,14 +4627,8 @@ def 송영서류_만들기(out_path, yr, m, 종류, trips, 점검):
 
 
 def _송영_사람(결제인력):
-    """(운전원, 동승자) — 결제한 선생님은 꼭 둘 중 하나에 들어가요."""
-    기본 = (송영_운전원 or '').strip()
-    p = (결제인력 or '').strip()
-    if not 기본:
-        return p, (송영_대신_동승자 or '')
-    if p in (송영_운전하는_선생님 or []) or p == 기본:
-        return p, (기본 if p != 기본 else (송영_대신_동승자 or ''))
-    return 기본, p
+    """(운전원, 동승자) — 운전원은 그날 송영을 결제한 선생님, 동승자는 센터장(설정)."""
+    return (결제인력 or '').strip(), (송영_동승자 or '').strip()
 
 
 # ==================== 실행 ====================
@@ -4620,12 +4651,184 @@ def _표_꾸미기(ws, widths, head_fill='DBEAFE'):
             c.border = _칸선
     ws.freeze_panes = 'A2'
 
+# ---- 활동서비스 결제표 (송영 날짜·시간·등하원) ----
+_요일글 = ['월', '화', '수', '목', '금', '토', '일']
+_시간범위 = re.compile(r'(\d{1,2})\s*시\s*(?:(\d{1,2})\s*분)?\s*[-~∼]\s*(\d{1,2})\s*시\s*(?:(\d{1,2})\s*분)?')
+
+
+def _결제표_시트(wb, m):
+    for ws in wb.worksheets:
+        글 = ' '.join(str(c or '') for r in ws.iter_rows(min_row=1, max_row=4, values_only=True) for c in r)
+        if '결제표' in 글 and re.search(rf'(?<!\d){m}\s*월', 글):
+            return ws
+    for ws in wb.worksheets:
+        if re.search(rf'(?<!\d)0?{m}\s*월', ws.title):
+            return ws
+    return wb.worksheets[0] if len(wb.worksheets) == 1 else None
+
+
+def 결제표인가(path):
+    try:
+        wb = safe_load_wb(path, data_only=True)
+        for ws in wb.worksheets[:6]:
+            글 = ' '.join(str(c or '') for r in ws.iter_rows(min_row=1, max_row=6, values_only=True) for c in r)
+            if '결제표' in 글 and ('이용자' in 글 or '제공인력' in 글):
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def 결제표_송영읽기(path, m, yr):
+    """결제표의 송영 줄에서 아이마다 [날짜, 시작분, 끝분, 방향]을 읽어요."""
+    wb = safe_load_wb(path, data_only=True)
+    ws = _결제표_시트(wb, m)
+    if ws is None:
+        return [], '결제표에서 그달 시트를 찾지 못했어요'
+    합침 = {}
+    for rg in ws.merged_cells.ranges:
+        for r in range(rg.min_row, rg.max_row + 1):
+            for c in range(rg.min_col, rg.max_col + 1):
+                합침[(r, c)] = (rg.min_row, rg.min_col, rg.max_row, rg.max_col)
+
+    def 값(r, c):
+        v = ws.cell(r, c).value
+        return '' if v is None else str(v).strip()
+
+    def 범위(r, c):
+        return 합침.get((r, c), (r, c, r, c))
+    # 요일 머리줄
+    머리 = None
+    for r in range(1, min(ws.max_row, 15) + 1):
+        cols = {}
+        for c in range(1, ws.max_column + 1):
+            v = re.sub(r'\s+', '', 값(r, c))
+            if v in _요일글[:6] and v not in cols:
+                cols[v] = c
+        if len(cols) >= 5:
+            머리 = (r, cols); break
+    if not 머리:
+        return [], '결제표에서 월~토 칸을 찾지 못했어요'
+    hr, cols = 머리
+    이름열 = None
+    for c in range(1, min(ws.max_column, 6) + 1):
+        if '이용자' in 값(hr, c):
+            이름열 = c; break
+    이름열 = 이름열 or 1
+    요일칸 = {}
+    for 요, c in cols.items():
+        a = 범위(hr, c)
+        요일칸[_요일글.index(요)] = list(range(a[1], a[3] + 1))
+    첫요일열 = min(min(v) for v in 요일칸.values())
+    out, 메모 = [], []
+    seen = set()
+    for r in range(hr + 1, ws.max_row + 1):
+        for c in range(이름열, 첫요일열):
+            v = 값(r, c)
+            if '송영' not in v or (r, c) in seen:
+                continue
+            a = 범위(r, c)
+            seen.add((a[0], a[1]))
+            if (a[0], a[1]) != (r, c):
+                continue
+            방향 = '등원' if '등원' in v else ('하원' if '하원' in v else '')
+            # 아이 이름: 이름 칸(합친 칸)이 이 줄을 덮는 것, 없으면 위로 가장 가까운 이름
+            nm = ''
+            for rr in range(a[0], hr, -1):
+                s0 = 범위(rr, 이름열)
+                t = re.sub(r'\(.*?\)|\s+', '', 값(s0[0], s0[1]))
+                t = re.sub(r'[^가-힣]', '', t)
+                if 2 <= len(t) <= 4 and t not in ('일반', '송영', '이용자명'):
+                    nm = t; break
+            if not nm:
+                continue
+            r0, r1 = a[0], a[2]
+            for 요, cl in 요일칸.items():
+                날들 = []
+                for rr in range(r0 - 1, r1 + 1):     # 날짜 줄은 송영 칸 바로 위 줄에 있을 때도 있어요
+                    for cc in cl:
+                        s0 = 범위(rr, cc)
+                        if (s0[0], s0[1]) != (rr, cc):
+                            continue
+                        t = 값(rr, cc)
+                        if not t:
+                            continue
+                        tm = _시간범위.search(t)
+                        if tm:
+                            if rr < r0:
+                                continue
+                            sh, sm, eh, em = (int(x or 0) for x in tm.groups())
+                            for d in 날들:
+                                try:
+                                    dt = datetime.date(yr, m, d)
+                                except ValueError:
+                                    continue
+                                if dt.weekday() != 요:
+                                    메모.append(f'{nm} {m}/{d}: 결제표 {_요일글[요]}요일 칸인데 실제는 {_요일글[dt.weekday()]}요일이에요')
+                                out.append(dict(이름=nm, 날=d, 시작=sh * 60 + sm, 끝=eh * 60 + em, 방향=방향))
+                            continue
+                        t2 = re.sub(r'\([^)]*\)', ' ', t)
+                        if re.fullmatch(r'[\d\s,./·]+', t2.strip() or 'x'):
+                            날들 = [int(x) for x in re.findall(r'\d{1,2}', t2) if 1 <= int(x) <= 31]
+    # 같은 날 같은 아이 중복 제거
+    uniq = {}
+    for o in out:
+        uniq[(o['이름'], o['날'], o['시작'])] = o
+    return sorted(uniq.values(), key=lambda o: (o['이름'], o['날'], o['시작'])), '; '.join(dict.fromkeys(메모))
+
+
+def _결제표_맞추기(trips, 계획, m, 점검):
+    """바우처 송영 결제(실제로 결제된 날)에 결제표의 시간·등하원을 붙여요.
+       결제표엔 있는데 결제가 없는 날, 결제는 있는데 결제표에 없는 날은 점검표에 알려요."""
+    by = {}
+    for p in 계획:
+        by.setdefault((p['이름'], p['날']), []).append(p)
+    쓴 = set()
+    for t in trips:
+        cands = [p for p in by.get((t['이름'], t['날']), []) if id(p) not in 쓴]
+        if cands:
+            p = cands[0]
+            if len(cands) > 1:     # 같은 날 등원·하원 둘 다 있으면 결제 시각에 가까운 것
+                p = min(cands, key=lambda q: abs(q['시작'] - t['시작']))
+            쓴.add(id(p))
+            t['계획시작'], t['계획끝'] = p['시작'], p['끝']
+            if p['방향'] and not 송영_방향.get(t['이름']):
+                t['방향'] = p['방향']
+            ph = round((p['끝'] - p['시작']) / 60, 2)
+            if ph > 0 and abs(ph - t['시간']) > 0.01:
+                점검.append((t['이름'], f"{m}/{t['날']}", f"결제표 송영 {_시간글(ph)}인데 바우처는 {_시간글(t['시간'])} 결제됐어요 (서류는 결제된 시간으로)"))
+        else:
+            same = [p for p in 계획 if p['이름'] == t['이름']]
+            if same:
+                p = min(same, key=lambda q: abs(q['시작'] - t['시작']))
+                t['계획시작'], t['계획끝'] = p['시작'], p['시작'] + int(round(t['시간'] * 60))
+                if p['방향'] and not 송영_방향.get(t['이름']):
+                    t['방향'] = p['방향']
+            점검.append((t['이름'], f"{m}/{t['날']}", '결제표에 없는 날인데 송영 결제가 있어요 (서류에 넣었어요. 시간은 결제표의 같은 아이 송영 시간으로)'))
+    결제날 = {(t['이름'], t['날']) for t in trips}
+    for p in 계획:
+        if (p['이름'], p['날']) not in 결제날:
+            점검.append((p['이름'], f"{m}/{p['날']}", '결제표엔 송영이 있는데 바우처 송영 결제가 없어요 (서류에 안 넣었어요)'))
+    return trips
+
+
 def 송영_실행(files, vrows, yr, m, kw, items, children, 점검, out):
     종류 = '주간' if kw == '주간' else '방과후'
     raw = _송영_원본읽기(files['바우처'], m)
     trips = _송영_줄들(raw, 종류, m, 점검)
     if not trips:
         raise SystemExit(f'{m}월 바우처 엑셀에 송영서비스 결제가 없어요.')
+    if files.get('결제표'):
+        계획, 메모 = 결제표_송영읽기(files['결제표'], m, yr)
+        if 메모:
+            점검.append(('(결제표)', None, 메모))
+        print(f'결제표 송영: {len(계획)}회 (아이 {len({p["이름"] for p in 계획})}명)')
+        trips = _결제표_맞추기(trips, 계획, m, 점검)
+    else:
+        점검.append(('(결제표)', None, '활동서비스 결제표가 없어서 송영 시간·등하원은 바우처 결제 시각으로 정했어요. 결제표도 같이 올려 주세요'))
+    같은사람 = sorted({f"{m}/{t['날']} {t['이름']}" for t in trips if t['인력'] and t['인력'] == (송영_동승자 or '').strip()})
+    if 같은사람:
+        점검.append(('(운전원·동승자)', None, f"송영을 동승자({송영_동승자}) 선생님이 결제한 날이라 운전원·동승자 이름이 같아요: " + ', '.join(같은사람)))
     차지출 = sorted([it for it in items if not it['빼기'] and it.get('송영')], key=lambda x: (x['날짜'] or '', x['시간'] or ''))
     for it in 차지출:
         try:
@@ -4659,11 +4862,12 @@ def 송영_실행(files, vrows, yr, m, kw, items, children, 점검, out):
         s1.append([a, b_ or '', c])
     _표_꾸미기(s1, [14, 12, 90])
     s2 = wc.create_sheet('송영 목록')
-    s2.append(['이용자', '날짜', '방향', '시간', '결제 선생님', '운전원', '동승자', '비고', '소급결제'])
+    s2.append(['이용자', '날짜', '방향', '시간', '결제표 시각', '결제 선생님', '운전원', '동승자', '비고', '소급결제'])
     for t in sorted(trips, key=lambda x: (x['이름'], x['날'])):
         운, 동 = _송영_사람(t['인력'])
-        s2.append([t['이름'], f"{m}/{t['날']}", t['방향'], t['시간'], t['인력'], 운, 동, t.get('비고', ''), 'O' if t['소급'] else ''])
-    _표_꾸미기(s2, [10, 9, 7, 7, 12, 10, 10, 18, 9])
+        시각 = (f"{t['계획시작'] // 60:02d}:{t['계획시작'] % 60:02d}~{t['계획끝'] // 60:02d}:{t['계획끝'] % 60:02d}" if t.get('계획시작') is not None else '')
+        s2.append([t['이름'], f"{m}/{t['날']}", t['방향'], t['시간'], 시각, t['인력'], 운, 동, t.get('비고', ''), 'O' if t['소급'] else ''])
+    _표_꾸미기(s2, [10, 9, 7, 7, 13, 12, 10, 10, 18, 9])
     점검경로 = os.path.join(out, '점검표.xlsx')
     wc.save(점검경로)
     요약 = []
