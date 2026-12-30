@@ -4814,6 +4814,7 @@ def _결제표_맞추기(trips, 계획, m, 점검):
 
 def 송영_실행(files, vrows, yr, m, kw, items, children, 점검, out):
     종류 = '주간' if kw == '주간' else '방과후'
+    점검[:] = [z for z in 점검 if '시간표' not in str(z[2]) and '안전교육' not in str(z[2])]   # 기록지용 알림은 송영 서류엔 필요 없어요
     raw = _송영_원본읽기(files['바우처'], m)
     trips = _송영_줄들(raw, 종류, m, 점검)
     if not trips:
