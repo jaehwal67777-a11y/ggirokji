@@ -532,6 +532,43 @@ def find_month_sheet(names, m, mode=None):
             return s
     return None
 
+
+
+def 시트_찾기(wb, m):
+    """그달 시트 찾기: 이름(12월)으로 먼저, 없으면 시트 안 결제 날짜로 (시스템에서 받은 그대로 'Sheet' 이름인 엑셀)"""
+    sn = find_month_sheet(wb.sheetnames, m)
+    if sn:
+        return sn
+    if getattr(wb, '_달표', None) is None:
+        달표 = {}
+        for ws in wb.worksheets:
+            cnt = {}
+            hdr = None
+            for i, r in enumerate(ws.iter_rows(min_row=1, max_row=min(ws.max_row or 0, 2000), values_only=True)):
+                if hdr is None:
+                    cs = [re.sub(r'\s+', '', str(c or '')) for c in r]
+                    for j, c in enumerate(cs):
+                        if c.startswith('시작시간'):
+                            hdr = j; break
+                    if i > 12 and hdr is None:
+                        break
+                    continue
+                v = r[hdr] if hdr < len(r) else None
+                if isinstance(v, (datetime.datetime, datetime.date)):
+                    mm = v.month
+                else:
+                    g = re.match(r'\s*(?:\d{4}[-./])?(\d{1,2})[-./]\d{1,2}', str(v or ''))
+                    mm = int(g.group(1)) if g else None
+                if mm and 1 <= mm <= 12:
+                    cnt[mm] = cnt.get(mm, 0) + 1
+            if cnt:
+                달표[ws.title] = max(cnt, key=cnt.get)
+        wb._달표 = 달표
+    for t, mm in wb._달표.items():
+        if mm == m:
+            return t
+    return None
+
 def parse_excel_date(val, exp_year=2026):
     if _isna(val):
         return ""
@@ -2684,7 +2721,7 @@ def _컬럼_이름(c):
 def 바우처_읽기(path, m):
     """그달 시트를 읽어 v7의 standardize_billing_df 와 같은 모양(행 목록)으로 돌려줘요"""
     wb = safe_load_wb(path, data_only=True)
-    sn = find_month_sheet(wb.sheetnames, m)
+    sn = 시트_찾기(wb, m)
     if not sn:
         return None, False
     ws = wb[sn]
@@ -4104,7 +4141,7 @@ def 확인서_만들기(out_path, yr, m, items, 송영=None):
 def _송영_원본읽기(path, m):
     """바우처 엑셀에서 송영 결제와 본 서비스 결제를 날짜별로 읽어요 (그룹 단가 계산용 금액·등급 포함)."""
     wb = safe_load_wb(path, data_only=True)
-    sn = find_month_sheet(wb.sheetnames, m)
+    sn = 시트_찾기(wb, m)
     ws = wb[sn]
     rows = list(ws.iter_rows(values_only=True))
     hi = None
@@ -4660,7 +4697,7 @@ def main():
     print('읽은 파일:', ', '.join(f"{k} {len(v) if isinstance(v, list) else 1}" for k, v in files.items() if v and k != '모름'))
     # 만들 달 정하기
     wb_v = safe_load_wb(files['바우처'], data_only=True)
-    달들 = [mm for mm in range(1, 13) if find_month_sheet(wb_v.sheetnames, mm)]
+    달들 = [mm for mm in range(1, 13) if 시트_찾기(wb_v, mm)]
     m = int(처리할_월 or 0)
     if not m:
         for mm in reversed(달들):
