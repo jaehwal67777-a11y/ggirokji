@@ -4540,7 +4540,7 @@ def 확인서_채우기(items, children, active_hr_kids, m, 점검):
                     it['확인서활동'] = lbl0
                     if not it['참여자']:
                         it['참여자'] = ', '.join(아이들)
-                    it['상태'] = it['상태'] or f"정상매칭(온라인 구매 → {m}/{dd0} {lbl0} · 참여자는 {m}/{d} 이후 기록지에 '{머리}'가 있는 아이)"
+                    it['상태'] = it['상태'] or f"정상매칭(온라인 구매 → {m}/{dd0} {lbl0} · 참여자는 {m}/{d} 이후 기록지에 '{머리}' 글자가 있는 아이)"
                     if not it.get('사진'):
                         it['상태'] += ' · 사진 없음'
                     continue
