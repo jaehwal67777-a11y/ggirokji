@@ -42,7 +42,10 @@ except ImportError:
 차량비는_외부활동 = True        # 주차·주유·통행료 영수증은 그날 외부활동(볼링 포함) 비용으로 넣어요
 시간표_특별활동_찾기 = True     # 시간표에서 매주 같은 수업 칸에 한 주만 다른 이름이 있으면 '특별활동'으로 따로 적어요
 활동이름_바꾸기 = {}            # 기록지 활동 이름을 바꿔요. 예: {'자율활동-문제집': '자율활동-학습지'}
-자율활동_넣기 = True            # 시간표 프로그램은 1번(1시간)만, 남는 시간은 같은 프로그램을 늘리거나 두 번 넣지 않고 자율활동으로
+자율활동_넣기 = False           # True = 시간표 프로그램은 1번(1시간)만, 남는 시간은 자율활동으로 / False = 같은 프로그램을 1시간 넘게 늘려도 돼요
+외부협력_30_채우기 = True       # 한 달 외부+협력이 30%가 안 되면 자율활동 칸을 외부활동(아래 글)으로 바꿔서 30%를 넘겨요 (같은 그룹은 같이)
+외부_채울_활동 = '지역사회탐방-어린이대공원'
+외부_최소비율 = 30              # %
 자율활동_종류 = ['퍼즐', '보드게임', '독서', '문제집']   # 자율활동에 돌아가며 들어갈 것
 자율활동_이름 = '자세히'        # '자세히' = 자율활동-퍼즐 / '짧게' = 자율활동
 
@@ -70,7 +73,7 @@ except ImportError:
 설정_이름들 = ['처리할_월', '외부강사는_내부', '결제오류_인력바꾸기', '결제오류_문구', '추가_휴일', '카드내역_뺄_글자',
             '재료비_글자', '수입_금액', '확인서_날짜', '강사비_받는분', '외부강사_수업',
             '그룹_같은활동', '시작_30분부터', '시작_다음정시부터', '차량비는_외부활동', '시간표_특별활동_찾기', '활동이름_바꾸기',
-            '자율활동_넣기', '자율활동_종류', '자율활동_이름', '송영_주유비_따로',
+            '자율활동_넣기', '자율활동_종류', '자율활동_이름', '송영_주유비_따로', '외부협력_30_채우기', '외부_채울_활동', '외부_최소비율',
             '사업_고르기', '송영_서류', '송영_주소', '송영_기관이름', '송영_차량번호', '송영_차종', '송영_운전원', '송영_운전하는_선생님',
             '송영_대신_동승자', '송영_방향', '송영_탑승인원_뒤', '송영_급여유형', '송영_그룹단가', '송영_최대시간', '송영_비용', '송영_동승자', '송영_아이그룹']
 설정_설명 = {
@@ -91,7 +94,10 @@ except ImportError:
     '차량비는_외부활동': "True = 주차·주유·통행료 영수증을 그날 외부활동 비용으로 넣어요",
     '시간표_특별활동_찾기': "True = 시간표에서 매주 같은 칸에 한 주만 다른 이름이 있으면 '특별활동-이름'으로 적어요",
     '활동이름_바꾸기': "기록지 활동 이름 바꾸기. 예: {'자율활동-문제집': '자율활동-학습지'}",
-    '자율활동_넣기': "True = 시간표 프로그램은 한 번만, 남는 시간은 자율활동으로 (같은 프로그램 두 번·늘리기 안 함)",
+    '자율활동_넣기': "True = 시간표 프로그램은 한 번만, 남는 시간은 자율활동으로 / False = 같은 프로그램을 1시간 넘게 늘려도 돼요",
+    '외부협력_30_채우기': "True = 한 달 외부+협력이 30%가 안 되면 자율활동 칸을 외부활동으로 바꿔 30%를 넘겨요 (같은 그룹은 같이)",
+    '외부_채울_활동': "30%를 채울 때 넣을 외부활동 이름. 예: '지역사회탐방-어린이대공원'",
+    '외부_최소비율': "외부+협력 최소 비율(%). 예: 30",
     '자율활동_종류': "자율활동에 돌아가며 들어갈 것. 예: ['퍼즐', '보드게임', '독서', '문제집']",
     '자율활동_이름': "'자세히' = 자율활동-퍼즐 처럼 / '짧게' = 그냥 자율활동",
     '송영_주유비_따로': "True = 외부활동이 없는 날 주유·차량정비 영수증은 송영 지출로 보내요 (방과후 지출내역확인서에서 빠져요)",
@@ -1870,24 +1876,40 @@ def parse_single_schedule_ws(ws, is_weekly=False):
         dcols = {'월': 2, '화': 3, '수': 4, '목': 5, '금': 6} if is_weekly else {'월': 3, '화': 4, '수': 5, '목': 6, '금': 7}
 
     raw_cells = {}
-    # 광진 주간 시간표: '오전(등원)'·'점심시간'·'하원' 줄이 있으면 9~10시 등원, 10~12시 1부, 12~13시 점심, 13~15시 2부
+    # 주차(날짜 범위 '12/1~12/4')가 적힌 열을 찾아요 (A열이든 B열이든)
+    _범위 = re.compile(r'\d+\s*/\s*\d+\s*[~∼-]\s*\d+\s*/\s*\d+')
+    wcol, _best = 1, 0
+    for c in range(1, min(ws.max_column, 8) + 1):
+        n_ = sum(1 for r in range(1, ws.max_row + 1) if _범위.search(str(ws.cell(r, c).value or '')))
+        if n_ > _best:
+            wcol, _best = c, n_
+    # 고정 줄: '등원'·'점심'·'하원/귀가' 줄 (예전 모양: A열 이름 + B열 내용 / 새 모양: 한 줄에 합친 칸, '12:00~13:00 | 점심식사')
     고정줄 = {}
-    if is_weekly:
-        for r in range(1, ws.max_row + 1):
-            k = re.sub(r'\s+', '', cell_merged(ws, r, 1))
-            v = cell_merged(ws, r, 2).replace('\n', ' ').strip()
-            if not v:
-                continue
-            if '등원' in k or k.startswith('오전('):
-                고정줄['등원'] = clean_sched_text(v)
-            elif '점심' in k:
-                고정줄['점심'] = re.sub(r'\s*\(.*?\)\s*$', '', clean_sched_text(v)) or '점심식사'
-            elif '하원' in k:
-                고정줄['하원'] = clean_sched_text(v)
-    if any(re.search(r'\d+/\d+~\d+/\d+', cell_merged(ws, r, 1)) for r in range(1, 10)):
+    for r in range(1, ws.max_row + 1):
+        if _범위.search(' '.join(str(ws.cell(r, c).value or '') for c in range(1, min(ws.max_column, 8) + 1))):
+            continue
+        글들 = []
+        for c in range(1, min(ws.max_column, 10) + 1):
+            v_ = cell_merged(ws, r, c).replace('\n', ' ').strip()
+            if v_ and v_ not in 글들:
+                글들.append(v_)
+        if not 글들 or len(글들) > 3 or any(w in 글들 for w in ('월', '화', '수', '목', '금')):
+            continue
+        k = re.sub(r'\s+', '', 글들[0])
+        v = 글들[1] if len(글들) > 1 else 글들[0]
+        전체 = ' '.join(글들)
+        if '주차' in 전체 or '영역' in 전체 or '양해' in 전체 or '진행 됩니다' in 전체 or r <= 1:
+            continue
+        if '등원' in k or k.startswith('오전('):
+            고정줄['등원'] = clean_sched_text(v)
+        elif '점심' in 전체:
+            고정줄['점심'] = re.sub(r'\s*\(.*?\)\s*$', '', clean_sched_text(v if '점심' in v else 글들[-1])) or '점심식사'
+        elif '하원' in k or '귀가' in k:
+            고정줄['하원'] = clean_sched_text(v)
+    if any(_범위.search(cell_merged(ws, r, wcol)) for r in range(1, min(ws.max_row, 20) + 1)):
         block_idx, inch, trow = 0, False, 1
         for r in range(1, ws.max_row + 1):
-            md = re.findall(r'(\d+)/(\d+)', cell_merged(ws, r, 1))
+            md = re.findall(r'(\d+)\s*/\s*(\d+)', cell_merged(ws, r, wcol)) if _범위.search(cell_merged(ws, r, wcol)) else []
             if len(md) >= 2:
                 if not inch:
                     inch = True
@@ -1901,6 +1923,11 @@ def parse_single_schedule_ws(ws, is_weekly=False):
                     if sv and sv.lower() not in ign_sat:
                         sm[wi] = norm_sat_title(sv)
 
+                if not is_weekly and 고정줄:
+                    for dow_ in dcols:
+                        if '하원' in 고정줄:
+                            for hh_ in (17, 18):
+                                hs.setdefault((hh_, dow_, wi), 고정줄['하원'])
                 if is_weekly and 고정줄:
                     target_hrs = [10, 11] if block_idx == 1 else [13, 14]
                     for dow_ in dcols:
@@ -1915,16 +1942,21 @@ def parse_single_schedule_ws(ws, is_weekly=False):
 
                 for dow, c in dcols.items():
                     det = cell_merged(ws, r, c)
-                    if det and det.strip().lower() not in ign_vals and not any(k in det for k in ('휴무', '휴원', '대체공휴일', '한글날')):
+                    if det and det.strip().lower() not in ign_vals and not any(k in det for k in ('휴무', '휴원', '휴관', '대체공휴일', '한글날')):
                         th = cell_merged(ws, trow, c)
                         dc = det.replace('\n', ' ').strip()
                         if th and th.lower() not in ign_vals and th != det:
                             tc = th.replace('\n', ' ').strip()
+                            tc = re.sub(r'\s*\(\s*\d+\s*\)', '', tc).strip()   # 외부체험(1) → 외부체험 (1부·2부 같은 외부활동이 하루 통째로 묶이게)
+                            dc = re.sub(r'\s+', ' ', dc)
                             act_txt = clean_sched_text(dc) if dc.startswith(tc) else normalize_program_label(f"{tc}-{dc}")
                         else:
                             act_txt = clean_sched_text(det)
+                        act_txt = re.sub(r'\s+-', '-', act_txt)
                         if '협력' in act_txt and '(협)' not in act_txt:     # 스포츠(협력-외부)-볼링장 → 스포츠-볼링장(협)
-                            act_txt = re.sub(r'\(협력[^)]*\)|\(협\)', '', act_txt).strip() + '(협)'
+                            act_txt = re.sub(r'\s*\(협력[^)]*\)|\(협\)', '', act_txt).strip() + '(협)'
+                        elif '협력' in act_txt:
+                            act_txt = re.sub(r'\s*\(협력[^)]*\)', '', act_txt).strip()
                         raw_cells.setdefault((block_idx, dow), []).append((wi, dc, target_hrs))
                         for h_slot in target_hrs:
                             hs[(h_slot, dow, wi)] = act_txt
@@ -1955,6 +1987,34 @@ def parse_single_schedule_ws(ws, is_weekly=False):
                         hs[(h_slot, dow, wi)] = lbl
     return hs, sm, wr
 
+_영어달 = ['', 'JANUARY', 'FEBRUARY', 'MARCH', 'APRIL', 'MAY', 'JUNE', 'JULY', 'AUGUST', 'SEPTEMBER', 'OCTOBER', 'NOVEMBER', 'DECEMBER']
+
+
+def _시간표_시트_찾기(wb, m, mode):
+    """시트 이름에 달이 없어도: 맨 위 제목(예: '광진구 방과후 시간표 (DECEMBER 2026)')이나 주차 날짜(12/1~12/4)로 그달 시트를 찾아요."""
+    후보 = []
+    for ws in wb.worksheets:
+        이름 = ws.title
+        if mode == 'day' and '주간' not in 이름:
+            if not any('주간' in str(c or '') for r in ws.iter_rows(min_row=1, max_row=2, values_only=True) for c in r):
+                continue
+        if mode == 'after' and '주간' in 이름:
+            continue
+        위 = ' '.join(str(c or '') for r in ws.iter_rows(min_row=1, max_row=min(ws.max_row, 20), values_only=True) for c in r)
+        점수 = 0
+        if m and (re.search(rf'(?<!\d)0?{m}\s*월', 이름 + ' ' + 위) or _영어달[m] in 위.upper()):
+            점수 += 2
+        if m and re.search(rf'(?<!\d){m}\s*/\s*\d+\s*[~∼-]', 위):
+            점수 += 2
+        if '시간표' in 이름 + 위:
+            점수 += 1
+        if mode == 'after' and '방과후' in 이름 + 위:
+            점수 += 1
+        후보.append((점수, ws))
+    후보 = [x for x in 후보 if x[0] >= 3]
+    return max(후보, key=lambda x: x[0])[1] if 후보 else None
+
+
 def load_dual_schedules(path, m=None):
     hs_after, sm_after, wr_after, sn_after = {}, {}, {}, ""
     hs_day, sm_day, wr_day, sn_day = {}, {}, {}, ""
@@ -1964,7 +2024,10 @@ def load_dual_schedules(path, m=None):
 
     try:
         wb = safe_load_wb(path, data_only=True)
-        ws_a = wb[find_month_sheet(wb.sheetnames, m, 'after')] if (m and find_month_sheet(wb.sheetnames, m, 'after')) else None
+        _a = find_month_sheet(wb.sheetnames, m, 'after') if m else None
+        ws_a = wb[_a] if (_a and '주간' not in _a) else None
+        if not ws_a:
+            ws_a = _시간표_시트_찾기(wb, m, 'after')
         if not ws_a:
             for s in wb.sheetnames:
                 if any(k in s for k in ('시간표', 'Sheet2', '일정', '프로그램')) and '주간' not in s:
@@ -1978,6 +2041,9 @@ def load_dual_schedules(path, m=None):
             hs_after, sm_after, wr_after = parse_single_schedule_ws(ws_a, is_weekly=False)
 
         ws_d_name = find_month_sheet(wb.sheetnames, m, 'day') if m else None
+        if not ws_d_name and m:
+            _w = _시간표_시트_찾기(wb, m, 'day')
+            ws_d_name = _w.title if _w is not None else None
         if ws_d_name:
             ws_d = wb[ws_d_name]
             sn_day = ws_d.title
@@ -2696,9 +2762,12 @@ def 파일_분류(폴더='.'):
                         break
                 if 종류 == '바우처':
                     break
-            if not 종류:
-                for ws in wb.worksheets[:3]:
-                    if any(re.search(r'\d+/\d+~\d+/\d+', str(ws.cell(r, 1).value or '')) for r in range(1, 30)):
+            if not 종류:            # 시간표: 아무 열에나 주차 날짜(12/1~12/4)가 있거나, 이름·제목에 '시간표'가 있고 월~금 칸이 있으면
+                for ws in wb.worksheets[:6]:
+                    셀 = [str(c or '') for r_ in ws.iter_rows(min_row=1, max_row=min(ws.max_row, 40), max_col=min(ws.max_column, 12), values_only=True) for c in r_]
+                    주차 = sum(1 for c in 셀 if re.search(r'\d+\s*/\s*\d+\s*[~∼-]\s*\d+\s*/\s*\d+', c))
+                    요일 = sum(1 for d_ in ('월', '화', '수', '목', '금') if any(re.sub(r'\s+', '', c) in (d_, d_ + '요일') for c in 셀))
+                    if 주차 >= 2 or (요일 >= 4 and ('시간표' in ws.title or any('시간표' in c or '프로그램' in c for c in 셀[:30]))):
                         종류 = '시간표'; break
         if 종류 in ('바우처', '시간표', '안전교육', '결제표'):
             if out[종류] is None:
@@ -3305,6 +3374,10 @@ def _외부인가(lbl):
 
 def 기록지_만들기(vrows, is_j, yr, m, files, items, 점검):
     base_svc, base_hrs, kw = ('주간활동서비스', 132, '주간') if is_j else ('방과후활동서비스', 66, '방과')
+    for r_ in vrows:                     # 송영 일괄결제(소급결제)는 시간이 실제와 다를 수 있어서 따로 알려요
+        if '송영' in str(r_.get('서비스유형', '')) and '일괄' in str(r_.get('결제구분', '')):
+            st_ = str(r_.get('시작시간(월/일/분)', ''))
+            점검.append((r_['대상자명'], st_[:5].replace('-', '/').lstrip('0'), f"[추가 확인 필요] 송영 일괄결제(소급) — 바우처 시각 {st_[6:11]}은 실제 송영 시간과 다를 수 있어요 ({r_.get('제공인력명', '')})"))
     sched_path = files['시간표']
     known_names = sorted({r['대상자명'] for r in vrows})
     _, _, active_hr_kids, active_day_kids = build_voucher_activity_index(vrows, kw, m)
@@ -3571,7 +3644,7 @@ def 기록지_만들기(vrows, is_j, yr, m, files, items, 점검):
         for rec in ch['records']:
             if rec['acts']:
                 rec['acts'] = _송영_겹침_풀기(rec['acts'])
-    if 자율활동_넣기:
+    if True:      # 같은 프로그램이 떨어져서 두 번 나오면 뒤쪽은 자율활동으로 (늘리는 건 괜찮아요)
         for ch in children:
             for rec in ch['records']:
                 if rec['acts'] and rec.get('dow') != '토':
@@ -3582,11 +3655,103 @@ def 기록지_만들기(vrows, is_j, yr, m, files, items, 점검):
             print(f'같은 그룹·같은 시간인데 활동이 달랐던 {n_}칸을 같은 활동으로 맞췄어요')
         for nm_, d_ in dict.fromkeys((a, b) for a, b, _ in 알림_):
             점검.append((nm_, f'{m}/{d_}', '같은 선생님 그룹이라 안전교육을 같이 한 것으로 맞췄어요. 안전교육 엑셀(참여 이용자)에도 이 아이 이름을 넣어 주세요'))
+    if 외부협력_30_채우기:
+        _외부30_채우기(children, m, 점검)
     if 활동이름_바꾸기:
         for ch in children:
             for rec in ch['records']:
                 rec['acts'] = merge_acts([_이름바꿈(a) for a in rec['acts']])
     return children, base_svc, base_hrs, kw, active_hr_kids
+
+
+def _칸들(acts):
+    out = []
+    for a in acts:
+        mm = re.match(r'(\d{1,2}):(\d{2})~(\d{1,2}):(\d{2})\s+(.*)', a)
+        if not mm:
+            return None
+        out.append([int(mm.group(1)) * 60 + int(mm.group(2)), int(mm.group(3)) * 60 + int(mm.group(4)), mm.group(5).strip()])
+    return out
+
+
+def _칸글(segs):
+    new = []
+    for a, b, l in sorted(segs):
+        if new and new[-1][2] == l and new[-1][1] == a:
+            new[-1][1] = b
+        else:
+            new.append([a, b, l])
+    return [f'{a // 60:02d}:{a % 60:02d}~{b // 60:02d}:{b % 60:02d} {l}' for a, b, l in new]
+
+
+def _시간_다시(rec):
+    segs = _칸들(rec['acts']) or []
+    ext_old, coop_old = rec.get('ext_h', 0), rec.get('coop_h', 0)
+    ext_h = coop_h = 0.0
+    for a, b, l in segs:
+        if '안전교육' in l or '송영서비스' in l:
+            continue
+        if '(협)' in l or '(협력)' in l:
+            coop_h += (b - a) / 60
+        elif _외부인가(l):
+            ext_h += (b - a) / 60
+    rec['in_h'] = round(max(0.0, rec.get('in_h', 0) + ext_old + coop_old - ext_h - coop_h), 2)
+    rec['ext_h'], rec['coop_h'] = round(ext_h, 2), round(coop_h, 2)
+
+
+def _외부30_채우기(children, m, 점검):
+    """한 달 외부+협력이 최소 비율(30%)이 안 되는 아이: 평일 자율활동 칸을 외부활동으로 바꿔요. 같은 날 같은 선생님 그룹은 같은 시간을 같이 바꿔요."""
+    목표 = float(외부_최소비율 or 30) / 100
+    글 = str(외부_채울_활동 or '지역사회탐방-어린이대공원').strip()
+
+    def 비율(ch):
+        총 = sum(r['hours'] for r in ch['records'])
+        return (sum(r['ext_h'] + r['coop_h'] for r in ch['records']) / 총) if 총 else 1.0
+
+    def 그룹(rec):
+        st = rec.get('staff')
+        return [(c2, r2) for c2 in children for r2 in c2['records'] if r2['day'] == rec['day'] and r2.get('staff') == st and r2['acts']]
+    바뀐 = {}
+    for _ in range(3):
+        for ch in sorted(children, key=비율):
+            if 비율(ch) >= 목표 - 1e-9:
+                continue
+            후보 = []
+            for rec in ch['records']:
+                if not rec['acts'] or rec.get('dow') == '토':
+                    continue
+                for a, b, l in (_칸들(rec['acts']) or []):
+                    if l.startswith('자율활동'):
+                        후보.append((-(b - a), rec['day'], a, b, rec))
+            for _, d, a, b, rec in sorted(후보, key=lambda x: (x[0], x[1], x[2])):
+                if 비율(ch) >= 목표 - 1e-9:
+                    break
+                for c2, r2 in 그룹(rec):
+                    segs = _칸들(r2['acts'])
+                    if segs is None:
+                        continue
+                    고침 = False
+                    for sg in segs:
+                        if sg[2].startswith('자율활동') and sg[0] < b and sg[1] > a:
+                            lo, hi = max(sg[0], a), min(sg[1], b)
+                            if lo == sg[0] and hi == sg[1]:
+                                sg[2] = 글
+                            else:
+                                if sg[0] < lo:
+                                    segs.append([sg[0], lo, sg[2]])
+                                if hi < sg[1]:
+                                    segs.append([hi, sg[1], sg[2]])
+                                sg[0], sg[1], sg[2] = lo, hi, 글
+                            고침 = True
+                    if 고침:
+                        r2['acts'] = _칸글(segs)
+                        _시간_다시(r2)
+                        바뀐[c2['name']] = 바뀐.get(c2['name'], 0) + 1
+    for ch in children:
+        if 비율(ch) < 목표 - 1e-9:
+            점검.append((ch['name'], None, f'외부+협력이 {비율(ch) * 100:.0f}%예요. 자율활동 칸을 다 바꿔도 {목표 * 100:.0f}%가 안 돼요. 시간표·영수증을 봐 주세요'))
+    if 바뀐:
+        print(f"외부+협력 {목표 * 100:.0f}%를 채우려고 자율활동을 '{글}'(으)로 바꿨어요: " + ', '.join(f'{k} {v}칸' for k, v in 바뀐.items()))
 
 
 def _송영_겹침_풀기(acts):
@@ -4833,6 +4998,9 @@ def 송영_실행(files, vrows, yr, m, kw, items, children, 점검, out):
     trips = _송영_줄들(raw, 종류, m, 점검)
     if not trips:
         raise SystemExit(f'{m}월 바우처 엑셀에 {사업_고르기 + " " if 사업_고르기 in ("방과후", "주간") else ""}송영서비스 결제가 없어요.')
+    for t in trips:
+        if t['소급']:
+            점검.append((t['이름'], f"{m}/{t['날']}", f"[추가 확인 필요] 송영 일괄결제(소급) — 결제 선생님 {t['인력']}"))
     if files.get('결제표'):
         계획, 메모 = 결제표_송영읽기(files['결제표'], m, yr)
         있는이름 = {r_['이름'] for r_ in raw}
