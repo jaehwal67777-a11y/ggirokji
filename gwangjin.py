@@ -47,6 +47,8 @@ except ImportError:
 외부협력_30_채우기 = True       # 한 달 외부+협력이 30%가 안 되면 자율활동 칸을 외부활동(아래 글)으로 바꿔서 30%를 넘겨요 (같은 그룹은 같이)
 외부_채울_활동 = '지역사회탐방-어린이대공원'
 외부_최소비율 = 30              # %
+축소사유_기본 = '이용자 개인 일정(학교·치료 등)에 따른 이용시간 조정'   # 계획서·기록지 '계획시간 축소 사유' 칸 (계획시간이 수급시간보다 적을 때만)
+축소사유_아이별 = {}            # 아이마다 다른 사유. 예: {'홍길동': '치료 일정으로 화요일 이용 안 함'}
 자율활동_종류 = ['퍼즐', '보드게임', '독서', '문제집']   # 자율활동에 돌아가며 들어갈 것
 자율활동_이름 = '자세히'        # '자세히' = 자율활동-퍼즐 / '짧게' = 자율활동
 
@@ -100,6 +102,8 @@ except ImportError:
     '외부협력_30_채우기': "True = 한 달 외부+협력이 30%가 안 되면 자율활동 칸을 외부활동으로 바꿔 30%를 넘겨요 (같은 그룹은 같이)",
     '외부_채울_활동': "30%를 채울 때 넣을 외부활동 이름. 예: '지역사회탐방-어린이대공원'",
     '외부_최소비율': "외부+협력 최소 비율(%). 예: 30",
+    '축소사유_기본': "계획시간 축소 사유 칸에 적을 글 (계획시간이 수급시간보다 적을 때만). 비우면 방과후는 빈칸, 주간은 그달 휴일",
+    '축소사유_아이별': "아이마다 다른 축소 사유. 예: {'홍길동': '치료 일정으로 화요일 이용 안 함'}",
     '자율활동_종류': "자율활동에 돌아가며 들어갈 것. 예: ['퍼즐', '보드게임', '독서', '문제집']",
     '자율활동_이름': "'자세히' = 자율활동-퍼즐 처럼 / '짧게' = 그냥 자율활동",
     '송영_주유비_따로': "True = 외부활동이 없는 날 주유·차량정비 영수증은 송영 지출로 보내요 (방과후 지출내역확인서에서 빠져요)",
@@ -2162,6 +2166,9 @@ def is_ext_like_indoor_avoid(lbl):
     """연장 후보 중 실내 정규프로그램보다 후순위로 둘 장보기·지역사회탐방 계열."""
     return any(k in str(lbl) for k in ('장보기', '지역사회탐방', '알뜰쇼핑'))
 
+_방과후_실행 = False
+
+
 def build_acts_meta(d, dow, s_hr, tot_h, hs_after, sm_after, wr_after, hs_day, wr_day, staff="", ch_name="", st_ov=None, sat_ov=None, child_ov=None, sat_child_ov=None):
     """시간표·영수증·기본필러 출처 메타데이터를 유지한 채 활동 구간 리스트 생성."""
     use_day = is_daytime_slot(s_hr) and bool(hs_day)
@@ -2185,6 +2192,12 @@ def build_acts_meta(d, dow, s_hr, tot_h, hs_after, sm_after, wr_after, hs_day, w
         step = min(rem, (hi + 1.0) - curr)
         if step <= 0:
             break
+        if _방과후_실행 and hs_day and hs_after:
+            # 방과후 아이가 오전에도 결제했으면: 15시 전은 주간 시간표, 15시부터는 방과후 시간표
+            use_day = hi < 15
+            hs = hs_day if use_day else hs_after
+            wr = wr_day if use_day else wr_after
+            wi = get_week_idx_from_day(d, wr)
         lookup_hi = 15 if (not use_day and hi == 14) else hi
         is_filler, from_rcpt = False, False
         if child_ov and (d, hi, ch_name) in child_ov:
@@ -2481,7 +2494,7 @@ def generate_month_record_plan_wb(wb_tpl, m, yr, base_svc, base_hrs, children):
             sset("G4", subs)
             sset("D5", f"■ 월 {base_hrs}시간")
             sset("D6", f"월 (  {cd['act_hours']:g}  )시간")
-            sset("D7", "")
+            sset("D7", _축소사유(cd['name'], cd['act_hours'], base_hrs))
             sset("H7", s_rich)
 
             for rr_i, cl_l in ((4, 'L'), (5, 'M'), (6, 'N'), (7, 'O')):
@@ -2645,6 +2658,24 @@ _주간양식_B64 = 'eNqkunN0ZFv6PxwbHds2OjY7Zqdj27Zt2+nYttOxbTtdsY1f7tyZOzN3vfP
 _요일 = '월화수목금토일'
 
 
+_축소사유_처음 = 축소사유_기본
+
+
+def _축소사유(이름, 계획, 수급, 휴일=''):
+    """계획시간 축소 사유: 아이별 설정 > 전체 설정(+그달 휴일) > (주간은) 그달 휴일. 계획시간이 수급시간보다 적을 때만"""
+    if (계획 or 0) >= (수급 or 0):
+        return ''
+    개별 = (축소사유_아이별 or {}).get(이름)
+    if 개별:
+        return str(개별)
+    기본 = str(축소사유_기본 or '').strip()
+    if 휴일 and 기본 == _축소사유_처음:
+        return 휴일                                   # 주간: 따로 정하지 않았으면 예전처럼 그달 휴일
+    if 기본:
+        return f"{기본} ({휴일})" if 휴일 else 기본
+    return 휴일 or ''
+
+
 def _휴일이름(y, m):
     """그달 평일 휴일 → '5일 대체공휴일, 9일 한글날'"""
     이름 = {(1, 1): '신정', (3, 1): '삼일절', (5, 1): '노동절', (5, 5): '어린이날', (6, 6): '현충일', (7, 17): '제헌절',
@@ -2726,7 +2757,7 @@ def 주간_양식_만들기(m, yr, base_hrs, children):
         put('D5', 체크); put('T5', 체크)
         계획시간 = sum(r.get('hours', 0) or 0 for r in recs)
         put('D6', f"월 (  {계획시간:g}   )시간")
-        put('D7', 축소 if 계획시간 < 수급 else '')
+        put('D7', _축소사유(cd['name'], 계획시간, 수급, 축소))
         put('T7', '=D7')
         for rr, a in ((4, 'J'), (5, 'J'), (6, 'J'), (7, 'J')):
             put(f'L{rr}', f'=$J${rr}/{수급}')
@@ -3456,6 +3487,8 @@ def _외부인가(lbl):
 
 def 기록지_만들기(vrows, is_j, yr, m, files, items, 점검):
     base_svc, base_hrs, kw = ('주간활동서비스', 132, '주간') if is_j else ('방과후활동서비스', 66, '방과')
+    global _방과후_실행
+    _방과후_실행 = not is_j
     for r_ in vrows:                     # 송영 일괄결제(소급결제)는 시간이 실제와 다를 수 있어서 따로 알려요
         if '송영' in str(r_.get('서비스유형', '')) and '일괄' in str(r_.get('결제구분', '')):
             st_ = str(r_.get('시작시간(월/일/분)', ''))
@@ -3739,7 +3772,7 @@ def 기록지_만들기(vrows, is_j, yr, m, files, items, 점검):
             print(f'같은 그룹·같은 시간인데 활동이 달랐던 {n_}칸을 같은 활동으로 맞췄어요')
         for nm_, d_ in dict.fromkeys((a, b) for a, b, _ in 알림_):
             점검.append((nm_, f'{m}/{d_}', '같은 선생님 그룹이라 안전교육을 같이 한 것으로 맞췄어요. 안전교육 엑셀(참여 이용자)에도 이 아이 이름을 넣어 주세요'))
-    if 외부협력_30_채우기:
+    if 외부협력_30_채우기 and not is_j:          # 30% 채우기는 방과후만 (주간은 예전 기록 그대로)
         _외부30_채우기(children, m, 점검)
     if 활동이름_바꾸기:
         for ch in children:
@@ -4416,6 +4449,27 @@ def _글바꾸기(el, rm):
             t.text = s
 
 
+def _도장맞추기(pic, data, 칸폭=4543):
+    """결재칸 도장 그림 크기를 그림 비율에 맞게 (칸 안에 들어가게)"""
+    pw, ph = _jpeg크기(data)
+    if not pw or not ph:
+        return
+    ow, oh = pw * 75, ph * 75
+    r = min((칸폭 - 449) / ow, 4800 / oh)
+    dw, dh = int(ow * r), int(oh * r)
+    pic.find(_HP + 'orgSz').attrib.update(width=str(ow), height=str(oh))
+    pic.find(_HP + 'curSz').attrib.update(width=str(dw), height=str(dh))
+    pic.find(_HP + 'rotationInfo').attrib.update(centerX=str(dw // 2), centerY=str(dh // 2))
+    pic.find(_HP + 'renderingInfo').find(_HC + 'scaMatrix').attrib.update(e1=f'{dw / ow:.6f}', e5=f'{dh / oh:.6f}')
+    ir = pic.find(_HP + 'imgRect')
+    for k, (x, y) in zip(('pt0', 'pt1', 'pt2', 'pt3'), ((0, 0), (ow, 0), (ow, oh), (0, oh))):
+        ir.find(_HC + k).attrib.update(x=str(x), y=str(y))
+    pic.find(_HP + 'imgClip').attrib.update(left='0', top='0', right=str(ow), bottom=str(oh))
+    pic.find(_HP + 'imgDim').attrib.update(dimwidth=str(ow), dimheight=str(oh))
+    pic.find(_HP + 'sz').attrib.update(width=str(dw), height=str(dh))
+    pic.find(_HP + 'pos').set('horzOffset', str(max(0, (칸폭 - 282 - dw) // 2)))
+
+
 def _사진넣기(page, pic_tpl, item_id, pw, ph, name):
     BOX_W, BOX_H = 39800, 32400
     ow, oh = pw * 75, ph * 75
@@ -4459,7 +4513,7 @@ def _사진넣기(page, pic_tpl, item_id, pw, ph, name):
     return True
 
 
-def 확인서_만들기(out_path, yr, m, items, 송영=None):
+def 확인서_만들기(out_path, yr, m, items, 송영=None, 주간=False):
     b = _번들()
     ns1, ns2 = _ns_목록(b['page1_xml']), _ns_목록(b['page2_xml'])
     ns = dict(ns1); ns.update(ns2)
@@ -4486,6 +4540,10 @@ def 확인서_만들기(out_path, yr, m, items, 송영=None):
                 if any((t.text or '') == '수입' for t in tr.iter(_HP + 't')):
                     tbl.remove(tr)
                     tbl.set('rowCnt', str(len(tbl.findall(_HP + 'tr'))))
+    if 주간 and not 송영:
+        for t in sec1.iter(_HP + 't'):
+            if t.text == '방과후 지출 내역 확인서':
+                t.text = '주간활동 지출 내역 확인서'
     if 수입_금액 and not 송영:
         for t in sec1.iter(_HP + 't'):
             if t.text == '원':
@@ -4494,9 +4552,27 @@ def 확인서_만들기(out_path, yr, m, items, 송영=None):
     for ch in list(sec1):
         new.append(ch)
     stamp = b['_stamp']
-    if 송영 and os.path.exists('담당자도장.png'):
+    pic_tpl = deepcopy(pic_tpl)                 # 영수증 사진용 틀 (도장 크기를 바꿔도 영향 없게)
+    if os.path.exists('담당자도장.png'):          # 홈페이지에서 올린 담당 도장
         stamp = open('담당자도장.png', 'rb').read()
+        _도장맞추기(next(sec2.iter(_HP + 'pic')), stamp)
     bins = [('BinData/image1.png', stamp, 'image1', 'image/png')]
+    if os.path.exists('시설장도장.png'):          # 센터장 칸 도장
+        도장2 = open('시설장도장.png', 'rb').read()
+        담당pic = next(sec2.iter(_HP + 'pic'))
+        for tc in sec2.iter(_HP + 'tc'):
+            ad = tc.find(_HP + 'cellAddr')
+            if ad is not None and ad.get('colAddr') == '2' and ad.get('rowAddr') == '1':
+                run = next(tc.iter(_HP + 'run'), None)
+                if run is not None:
+                    pic2 = deepcopy(담당pic)
+                    pic2.find(_HC + 'img').set('binaryItemIDRef', 'image2')
+                    _도장맞추기(pic2, 도장2, 4711)
+                    run.insert(0, pic2)
+                    if run.find(_HP + 't') is None:
+                        ET.SubElement(run, _HP + 't')
+                    bins.append(('BinData/image2.png', 도장2, 'image2', 'image/png'))
+                break
     nid, iid = 1300000000, 200000000
     for k, it in enumerate(쓸):
         page = deepcopy(sec2)
@@ -4538,7 +4614,7 @@ def 확인서_만들기(out_path, yr, m, items, 송영=None):
     sec_xml = _직렬화(new, ns)
     hpf = b['content_hpf']
     hpf = hpf.replace('<opf:title>방과후 지출 내역 확인서</opf:title>',
-                      f'<opf:title>{"광진 " + 서비스글 + " 송영서비스" if 송영 else "광진방과후"} {m}월 지출 내역 확인서</opf:title>')
+                      f'<opf:title>{"광진 " + 서비스글 + " 송영서비스" if 송영 else ("광진주간" if 주간 else "광진방과후")} {m}월 지출 내역 확인서</opf:title>')
     hpf = re.sub(r'<opf:meta name="ModifiedDate" content="text">[^<]*</opf:meta>',
                  '<opf:meta name="ModifiedDate" content="text">' + datetime.datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%SZ') + '</opf:meta>', hpf)
     extra = ''.join(f'<opf:item id="{i}" href="{p}" media-type="{mt}" isEmbeded="1"/>' for p, _, i, mt in bins[1:])
@@ -4562,7 +4638,7 @@ def 확인서_만들기(out_path, yr, m, items, 송영=None):
         w('Contents/content.hpf', hpf)
         w('META-INF/container.xml', b['container_xml'])
         w('META-INF/manifest.xml', b['manifest_xml'])
-    return len(쓸), tot, sum(1 for x in bins[1:])
+    return len(쓸), tot, sum(1 for x in bins[1:] if not x[0].startswith('BinData/image2.png') or not os.path.exists('시설장도장.png'))
 
 
 # ==================== 송영 서류 (제공현황 · 차량운행일지 · 송영 지출내역확인서) ====================
@@ -5415,10 +5491,10 @@ def main():
     쓸 = [it for it in items if not it['빼기'] and not it.get('송영')]
     n_song = sum(1 for it in items if not it['빼기'] and it.get('송영'))
     if n_song:
-        print(f"송영차량 주유·정비 {n_song}건은 외부활동이 없는 날이라 방과후 확인서에서 뺐어요 → '송영' 칸에서 송영 지출내역확인서로 나와요")
+        print(f"송영차량 주유·정비 {n_song}건은 외부활동이 없는 날이라 이 확인서에서 뺐어요 → '송영' 칸에서 송영 지출내역확인서로 나와요")
     if 쓸:
-        확인서경로 = os.path.join(out, f'광진방과후_{m}월_지출내역확인서.hwpx')
-        n_i, tot, n_p = 확인서_만들기(확인서경로, yr, m, 쓸)
+        확인서경로 = os.path.join(out, f"광진{'주간' if kw == '주간' else '방과후'}_{m}월_지출내역확인서.hwpx")
+        n_i, tot, n_p = 확인서_만들기(확인서경로, yr, m, 쓸, 주간=(kw == '주간'))
         print(f'지출내역확인서: {n_i}건 · 총 {tot:,}원 · 사진 {n_p}장')
     for it in items:
         if '확인필요' in it['상태']:

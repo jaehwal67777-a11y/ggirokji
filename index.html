@@ -325,6 +325,9 @@ pre.log{margin:0;max-height:260px;overflow:auto;background:var(--code);border-ra
           <label class="tg"><input type="checkbox" data-k="그룹_같은활동" data-def="1"> 같은 날 같은 선생님 그룹이 같이 있는 시간은 <b>활동을 똑같이</b> 맞추기</label>
           <label class="tg"><input type="checkbox" data-k="시간표_특별활동_찾기" data-def="1"> 시간표에서 매주 같은 칸에 한 주만 다른 이름이 있으면 <b>특별활동</b>으로 따로 적기</label>
           <label class="tg"><input type="checkbox" data-k="외부강사는_내부" data-def="1"> '(외부강사)' 수업은 센터 안 수업이라 <b>내부 시간</b>으로 세기</label>
+          <div class="gjRow">계획시간 축소 사유 <input type="text" data-k="축소사유_기본" data-def="이용자 개인 일정(학교·치료 등)에 따른 이용시간 조정" style="flex:1;min-width:240px"> <span class="sub">(계획시간이 수급시간보다 적은 아이만 적혀요)</span></div>
+          <div class="gjRow">아이마다 다른 사유 <input type="text" id="rsName" placeholder="이름" style="width:100px"><input type="text" id="rsWhy" placeholder="예: 치료 일정으로 화요일 이용 안 함" style="flex:1;min-width:200px"><button class="ghost" type="button" id="rsAdd">넣기</button></div>
+          <div class="chips" id="rsList"></div>
           <div class="gjRow">활동 시작 시각: 결제 시작이 <input type="number" min="1" max="59" data-k="시작_30분부터" data-def="15" style="width:70px">분 이상이면 <b>30분</b>, <input type="number" min="1" max="59" data-k="시작_다음정시부터" data-def="45" style="width:70px">분 이상이면 <b>다음 정시</b>에 시작 <span class="sub" id="rdEx"></span></div>
         </div>
         <div class="gjCard">
@@ -337,6 +340,16 @@ pre.log{margin:0;max-height:260px;overflow:auto;background:var(--code);border-ra
           </div>
           <div class="gjRow">돌아가며 들어갈 자율활동 <input type="text" id="jaName" placeholder="예: 색칠하기" style="width:130px"><button class="ghost" type="button" id="jaAdd">넣기</button></div>
           <div class="chips" id="jaList"></div>
+        </div>
+        <div class="gjCard">
+          <h3>담당 · 센터장 도장 <span class="sub">(지출내역확인서 결재 칸에 찍혀요 · 송영 칸과 같은 도장을 써요)</span></h3>
+          <div class="stampRow">
+            <div class="stampBox"><b>담당</b><div class="stampPic" id="stA2"></div>
+              <label class="ghost btnlike">도장 올리기<input type="file" accept="image/*" id="stA2File" hidden></label><button class="ghost" type="button" id="stA2Del">빼기</button></div>
+            <div class="stampBox"><b>센터장</b><div class="stampPic" id="stB2"></div>
+              <label class="ghost btnlike">도장 올리기<input type="file" accept="image/*" id="stB2File" hidden></label><button class="ghost" type="button" id="stB2Del">빼기</button></div>
+          </div>
+          <p class="hint" style="margin:6px 0 0">도장을 안 올리면 담당 칸은 예전 도장, 센터장 칸은 비워 둬요. 흰 바탕은 자동으로 투명하게 바꿔요. 이 컴퓨터에만 저장돼요.</p>
         </div>
         <div class="gjCard">
           <h3>쉬는 날 <span class="sub">(공휴일 목록에 없는 휴일)</span></h3>
@@ -643,7 +656,7 @@ async function runEngine(){
     var nm=f.name.replace(/[\\/]/g,'_'); FS.writeFile('/work/'+nm,new Uint8Array(f.small||f.bytes));
   });
   var cfgText=$('cfg').value||'';
-  if(gj&&state.service==='song'){ [['담당','담당자도장.png'],['시설장','시설장도장.png']].forEach(function(z){var b=stampGet(z[0]);if(b){try{FS.writeFile('/work/'+z[1],Uint8Array.from(atob(b),function(c){return c.charCodeAt(0)}))}catch(e){}}}); }
+  if(gj){ [['담당','담당자도장.png'],['시설장','시설장도장.png']].forEach(function(z){var b=stampGet(z[0]);if(b){try{FS.writeFile('/work/'+z[1],Uint8Array.from(atob(b),function(c){return c.charCodeAt(0)}))}catch(e){}}else{try{FS.unlink('/work/'+z[1])}catch(e){}}}); }
   var sealB=sealGet(); if(sealB){ try{ FS.writeFile('/work/직인.png',Uint8Array.from(atob(sealB),function(c){return c.charCodeAt(0)})); }catch(e){} }
   if(gj){
     if(state.service==='song'){ if(!/^사업_고르기\s*=/m.test(cfgText)) cfgText+="\n사업_고르기 = '방과후'\n"; }
@@ -820,7 +833,7 @@ function pyParse(raw){ if(raw==null)return null; try{ return JSON.parse(raw.repl
 function pyStr(v){ if(v===true)return 'True'; if(v===false)return 'False'; if(typeof v==='number')return String(v);
   if(typeof v==='string')return "'"+v.replace(/'/g,'’')+"'"; if(Array.isArray(v))return '['+v.map(pyStr).join(', ')+']';
   return '{'+Object.keys(v).map(function(k){return pyStr(k)+': '+pyStr(v[k])}).join(', ')+'}' }
-var GJWHY={'그룹_같은활동':'같은 날 같은 선생님 그룹은 같은 시간에 같은 활동','시간표_특별활동_찾기':'시간표에서 한 주만 다른 칸은 특별활동으로','외부강사는_내부':"'(외부강사)' 수업은 내부 시간으로",
+var GJWHY={'축소사유_기본':'계획시간 축소 사유 칸 글','축소사유_아이별':'아이마다 다른 계획시간 축소 사유','그룹_같은활동':'같은 날 같은 선생님 그룹은 같은 시간에 같은 활동','시간표_특별활동_찾기':'시간표에서 한 주만 다른 칸은 특별활동으로','외부강사는_내부':"'(외부강사)' 수업은 내부 시간으로",
   '시작_30분부터':'결제 시작이 이 분 이상이면 30분에 활동 시작','시작_다음정시부터':'결제 시작이 이 분 이상이면 다음 정시에 활동 시작','차량비는_외부활동':'주차·주유·통행료는 그날 외부활동 비용으로','송영_주유비_따로':'외부활동 없는 날 주유·차량정비는 송영 지출로',
   '수입_금액':"지출내역확인서 1쪽 '수입' 칸 금액",'추가_휴일':'공휴일 목록에 없는 쉬는 날','결제오류_인력바꾸기':'결제를 다른 선생님 이름으로 잘못 한 날','활동이름_바꾸기':'기록지 활동 이름 바꾸기',
   '강사비_받는분':'강사비를 계좌이체로 받는 분','자율활동_넣기':'True = 시간표 프로그램은 1시간만, 남는 시간은 자율활동 / False = 1시간 넘게 이어서','그룹_겹침_배치':'1부·2부는 그룹이 가장 많이 겹치는 시간에, 나머지는 자율활동','외부협력_30_채우기':'외부+협력이 최소 비율이 안 되면 자율활동을 외부활동으로','외부_최소비율':'외부+협력 최소 비율(%)','외부_채울_활동':'30% 채울 때 넣을 외부활동','자율활동_종류':'자율활동에 돌아가며 들어갈 것','자율활동_이름':"'자세히' = 자율활동-퍼즐 / '짧게' = 그냥 자율활동",'재료비_글자':'이 글자가 가게 이름·영수증에 있으면 무조건 프로그램 재료비 (나머지는 프로그램비)','카드내역_뺄_글자':'카드/통장 내역에서 지출로 안 보는 글자'};
@@ -828,11 +841,13 @@ var GJDEF={'자율활동_종류':['퍼즐','보드게임','독서','문제집'],
 function gjVal(k,def){var v=pyParse(cfgGet(k));return (v===null||v===undefined)?def:v}
 function chipList(box,items,label,onDel){box.textContent='';items.forEach(function(it,i){var c=el('span','chip','');c.appendChild(document.createTextNode(label(it)));var x=el('button','','×');x.type='button';x.setAttribute('aria-label','빼기');x.addEventListener('click',function(){onDel(i)});c.appendChild(x);box.appendChild(c)});if(!items.length)box.appendChild(el('span','sub','(없음)'))}
 function drawGJ(){
+  try{stampAll()}catch(e){}
   if(!$('gjSet'))return;
   Array.prototype.forEach.call($('gjSet').querySelectorAll('[data-k]'),function(inp){
     var k=inp.getAttribute('data-k'), d=inp.getAttribute('data-def');
     if(inp.type==='checkbox') inp.checked=!!gjVal(k,d==='1'); else if(document.activeElement!==inp) inp.value=gjVal(k,inp.type==='text'?d:+d);
   });
+  var rs=gjVal('축소사유_아이별',{}), rsk=Object.keys(rs); chipList($('rsList'),rsk,function(k){return k+' : '+rs[k]},function(i){delete rs[rsk[i]];cfgSet('축소사유_아이별',pyStr(rs),GJWHY['축소사유_아이별'])});
   var ho=gjVal('추가_휴일',[]); chipList($('hoList'),ho,function(x){return x},function(i){ho.splice(i,1);cfgSet('추가_휴일',pyStr(ho),GJWHY['추가_휴일'])});
   var er=gjVal('결제오류_인력바꾸기',{}), ek=Object.keys(er); chipList($('erList'),ek,function(k){return k+' : '+er[k][0]+' → '+er[k][1]},function(i){delete er[ek[i]];cfgSet('결제오류_인력바꾸기',pyStr(er),GJWHY['결제오류_인력바꾸기'])});
   var rn=gjVal('활동이름_바꾸기',{}), rk=Object.keys(rn); chipList($('rnList'),rk,function(k){return k+' → '+rn[k]},function(i){delete rn[rk[i]];cfgSet('활동이름_바꾸기',pyStr(rn),GJWHY['활동이름_바꾸기'])});
@@ -937,6 +952,7 @@ function drawSong(){
 Array.prototype.forEach.call(document.querySelectorAll('#songSet [data-sk]'),function(inp){
   inp.addEventListener('change',function(){var k=inp.getAttribute('data-sk'); cfgSet(k,pyStr(inp.value.replace(/^\s+$/,'')),SGWHY[k]); drawSong();});
 });
+$('rsAdd').addEventListener('click',function(){var a=($('rsName').value||'').trim(),b=($('rsWhy').value||'').trim();if(!a||!b)return;var o=gjVal('축소사유_아이별',{});o[a]=b;cfgSet('축소사유_아이별',pyStr(o),GJWHY['축소사유_아이별']);$('rsName').value='';$('rsWhy').value='';drawGJ()});
 $('saAdd').addEventListener('click',function(){var a=($('saName').value||'').trim(),b=($('saAddr').value||'').trim();if(!a||!b)return;var o=gjVal('송영_주소',{});o[a]=b;cfgSet('송영_주소',pyStr(o),SGWHY['송영_주소']);$('saName').value='';$('saAddr').value='';drawSong()});
 var sbDir='등원'; segInit('sbSeg',function(v){sbDir=v});
 $('sbAdd').addEventListener('click',function(){var a=($('sbName').value||'').trim();if(!a)return;var o=gjVal('송영_방향',{});o[a]=sbDir;cfgSet('송영_방향',pyStr(o),SGWHY['송영_방향']);$('sbName').value='';drawSong()});
@@ -952,9 +968,10 @@ function stampToPng(f,cb){var img=new Image(),url=URL.createObjectURL(f);img.onl
   var cv=document.createElement('canvas');cv.width=W;cv.height=H;var cx=cv.getContext('2d');cx.drawImage(img,0,0,W,H);var d=cx.getImageData(0,0,W,H),p=d.data;
   for(var i=0;i<p.length;i+=4){var r=p[i],g=p[i+1],b=p[i+2];var red=r-(g+b)/2;if(red<25){p[i+3]=0}else{p[i+3]=Math.min(255,Math.round((red-25)*4))*p[i+3]/255|0;p[i]=205;p[i+1]=25;p[i+2]=55}}
   cx.putImageData(d,0,0);URL.revokeObjectURL(url);cb(cv.toDataURL('image/png').split(',')[1])};img.src=url}
-[['담당','stAFile','stADel'],['시설장','stBFile','stBDel']].forEach(function(z){
-  $(z[1]).addEventListener('change',function(){var f=this.files&&this.files[0];if(!f)return;stampToPng(f,function(b64){try{localStorage.setItem(stampKey(z[0]),b64)}catch(e){alert('도장을 저장하지 못했어요. 작게 잘라서 다시 올려 주세요.')}drawSong()});this.value=''});
-  $(z[2]).addEventListener('click',function(){try{localStorage.removeItem(stampKey(z[0]))}catch(e){}drawSong()});
+function stampAll(){stampDraw('담당','stA');stampDraw('시설장','stB');stampDraw('담당','stA2');stampDraw('시설장','stB2')}
+[['담당','stAFile','stADel'],['시설장','stBFile','stBDel'],['담당','stA2File','stA2Del'],['시설장','stB2File','stB2Del']].forEach(function(z){
+  $(z[1]).addEventListener('change',function(){var f=this.files&&this.files[0];if(!f)return;stampToPng(f,function(b64){try{localStorage.setItem(stampKey(z[0]),b64)}catch(e){alert('도장을 저장하지 못했어요. 작게 잘라서 다시 올려 주세요.')}stampAll()});this.value=''});
+  $(z[2]).addEventListener('click',function(){try{localStorage.removeItem(stampKey(z[0]))}catch(e){}stampAll()});
 });
 
 segInit('scSeg',function(v){cfgSet('송영_비용',pyStr(v),SGWHY['송영_비용']);drawSong()});
