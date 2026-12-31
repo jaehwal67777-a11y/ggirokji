@@ -515,10 +515,10 @@ function bootEngine(){
       var py=await loadPyodide({indexURL:'pyodide/',stdLibURL:'pyodide/python_stdlib.b64'});
       var buf=await (await fetch('pkgs.b64')).arrayBuffer();
       py.unpackArchive(buf,'zip',{extractDir:'/lib/python3.12/site-packages'});
-      var src=await (await fetch('make_records.py.txt')).text();
+      var src=await (await fetch('make_records.py.txt?v='+Date.now(),{cache:'no-store'})).text();
       py.FS.mkdirTree('/engine'); py.FS.writeFile('/engine/make_records.py',src);
-      try{ var src2=await (await fetch('make_records_day.py.txt')).text(); py.FS.writeFile('/engine/make_records_day.py',src2); }catch(e2){}
-      try{ var src3=await (await fetch('gwangjin.py.txt')).text(); py.FS.writeFile('/engine/gwangjin.py',src3); }catch(e3){}
+      try{ var src2=await (await fetch('make_records_day.py.txt?v='+Date.now(),{cache:'no-store'})).text(); py.FS.writeFile('/engine/make_records_day.py',src2); }catch(e2){}
+      try{ var src3=await (await fetch('gwangjin.py.txt?v='+Date.now(),{cache:'no-store'})).text(); py.FS.writeFile('/engine/gwangjin.py',src3); }catch(e3){}
       py.runPython(PY_RUNNER);
       state.py=py; st.textContent='엔진 준비 완료'; st.className='status ok';
       setTimeout(function(){ if(st.className.indexOf('ok')>-1) st.hidden=true },2500);
