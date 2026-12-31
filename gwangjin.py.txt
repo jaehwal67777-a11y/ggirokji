@@ -3441,8 +3441,8 @@ def _영수증_활동찾기(items, entries, yr, m, 점검):
             if len(days) == 1:
                 dd = next(iter(days))
                 it['날짜'] = f'{yr}-{m:02d}-{dd:02d}'
-                it['상태'] = re.sub(r'\s?·?\s?날짜를 못 읽었어요\)?', '', it['상태'] or '').strip(' ·(')
-                it['상태'] = (f"확인필요({it['상태']} · " if it['상태'] else '확인필요(') + f'날짜를 못 읽어서 시간표의 {lbl} 날({m}/{dd})로 넣었어요)'
+                남 = re.sub(r'날짜를 못 읽었어요|확인필요|[()]', '', it['상태'] or '').strip(' ·')
+                it['상태'] = '확인필요(' + (남 + ' · ' if 남 else '') + f'날짜를 못 읽어서 시간표의 {lbl} 날({m}/{dd})로 넣었어요)'
                 it['기록지제외'] = True
                 it['프로그램'] = lbl
             continue
@@ -4518,7 +4518,7 @@ def 확인서_채우기(items, children, active_hr_kids, m, 점검):
                 후보 = []
                 for dd in 뒤:
                     for lbl in dict.fromkeys(s[2] for s in by_day.get(dd, [])):
-                        if re.search(종류말, lbl):
+                        if re.search(종류말, lbl) and not (종류말 == 예술말 and re.search(r'요리|핑거|반찬|쿠킹|베이킹', lbl)):
                             sc = sum(1 for w in re.findall(r'[가-힣]{2,}', lbl.split('-')[-1]) if w in 글)
                             후보.append((-sc, dd, lbl))
                 if not 후보 and 종류말 == 음식말:          # 핑거푸드가 없으면 요리 활동
