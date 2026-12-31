@@ -173,6 +173,11 @@ pre.log{margin:0;max-height:260px;overflow:auto;background:var(--code);border-ra
         <input id="month" type="text" inputmode="numeric" list="monthList" maxlength="2" placeholder="자동" autocomplete="off" style="width:110px"><datalist id="monthList"><option value="1"><option value="2"><option value="3"><option value="4"><option value="5"><option value="6"><option value="7"><option value="8"><option value="9"><option value="10"><option value="11"><option value="12"></datalist>
       </label>
     </div>
+      <div class="gjCard" id="outPick" hidden style="margin:0 0 12px">
+          <h3>📄 만들 서류 <span class="sub">(필요한 것만 눌러서 고르세요 · 둘 다 골라도 돼요)</span></h3>
+          <div class="gjRow"><div class="seg big" id="opSeg"><button type="button" data-v="기록지" aria-pressed="true">📘 계획서 · 기록지</button><button type="button" data-v="지출" aria-pressed="true">🧾 지출청구서</button></div></div>
+          <p class="hint" id="opHint" style="margin:6px 0 0">지출청구서만 골라도 참여자를 찾으려고 기록지는 안에서 같이 계산해요 (파일은 지출청구서만 나와요).</p>
+      </div>
       <div class="gjCard" id="sealCard" hidden style="margin:0 0 12px">
           <h3>🔴 <span id="sealWho">센터</span> 직인 <span class="sub">(계획서·기록지 맨 아래 '제공기관 명 … (인)'의 (인) 위에 찍혀요)</span></h3>
           <div class="gjRow" style="align-items:center">
@@ -702,7 +707,7 @@ async function runEngine(){
   var sealB=sealGet(); if(sealB){ try{ FS.writeFile('/work/직인.png',Uint8Array.from(atob(sealB),function(c){return c.charCodeAt(0)})); }catch(e){} }
   if(gj){
     if(state.service==='song'){ if(!/^사업_고르기\s*=/m.test(cfgText)) cfgText+="\n사업_고르기 = '방과후'\n"; }
-    else cfgText+="\n사업_고르기 = '"+(state.service==='day'?'주간':'방과후')+"'\n";
+    else { cfgText+="\n사업_고르기 = '"+(state.service==='day'?'주간':'방과후')+"'\n"; var op=outPickVal(); cfgText+="\n출력_서류 = ["+op.map(function(x){return "'"+x+"'"}).join(', ')+"]\n"; }
     FS.writeFile('/work/_ocr.json',JSON.stringify(ocr)); var mv=$('month').value; if(mv) cfgText+='\n처리할_월 = '+parseInt(mv,10)+'\n'; }
   FS.writeFile('/work/지점설정.txt',cfgText);
   py.globals.set('_year',(($('year').value||'').match(/\d{4}/)||[''])[0]);
@@ -710,7 +715,8 @@ async function runEngine(){
   py.globals.set('_eng',gj?'gwangjin.py':(((state.service==='day'||state.service==='severe')&&!_sv.base)?'make_records_day.py':'make_records.py'));
   var json=py.runPython("run_engine(_year, '', _eng)");
   var r=JSON.parse(json);
-  if(r['전체']){ r.fullBytes=FS.readFile(r['전체']); r.chkBytes=FS.readFile(r['점검']); (r['추가']||[]).forEach(function(a){a.push(FS.readFile(a[1]))}); }
+  if(r['전체']) r.fullBytes=FS.readFile(r['전체']);
+  if(r['점검']){ r.chkBytes=FS.readFile(r['점검']); (r['추가']||[]).forEach(function(a){a.push(FS.readFile(a[1]))}); }
   return r;
 }
 
@@ -1107,7 +1113,7 @@ function refresh(){
   var gj=isGJ();
   var song=gj&&state.service==='song'; var nd=state.branch==='nowon'&&state.service==='day';
   $('ndSet').hidden=!nd; if(nd) drawND();
-  $('monthBox').hidden=!gj; $('tcBox').hidden=!gj||song; $('gjSet').hidden=!gj||song; $('songSet').hidden=!song; $('evBox').hidden=gj;
+  $('monthBox').hidden=!gj; $('outPick').hidden=!gj||song; drawOutPick(); $('tcBox').hidden=!gj||song; $('gjSet').hidden=!gj||song; $('songSet').hidden=!song; $('evBox').hidden=gj;
   if(!state.busy) $('run').textContent=song?'송영 서류 만들기':'기록지 만들기';
   if(song) drawSong();
   var _nd=state.branch==='nowon'&&state.service==='day';
@@ -1140,6 +1146,11 @@ function saveFile(name,bytes){
     document.body.appendChild(a); a.click(); setTimeout(function(){URL.revokeObjectURL(a.href);a.remove()},4000);
   })();
 }
+function outPickVal(){var v=null;try{v=JSON.parse(localStorage.getItem('gj-out-'+state.service)||'null')}catch(e){} if(!Array.isArray(v)||!v.length)v=['기록지','지출']; return v}
+function drawOutPick(){ if(!$('opSeg'))return; var v=outPickVal(); Array.prototype.forEach.call($('opSeg').querySelectorAll('button'),function(b){b.setAttribute('aria-pressed',v.indexOf(b.getAttribute('data-v'))>=0?'true':'false')}); $('opHint').hidden=!(v.length===1&&v[0]==='지출'); }
+if($('opSeg')) Array.prototype.forEach.call($('opSeg').querySelectorAll('button'),function(b){b.addEventListener('click',function(){
+  var v=outPickVal().slice(), k=b.getAttribute('data-v'), i=v.indexOf(k); if(i>=0){ if(v.length===1){notify('하나는 골라야 해요');return} v.splice(i,1) } else v.push(k);
+  v.sort(function(a,b2){return a==='기록지'?-1:1}); try{localStorage.setItem('gj-out-'+state.service,JSON.stringify(v))}catch(e){} drawOutPick(); })});
 function showResult(r){
   $('resPanel').hidden=false;
   var msg=$('resMsg'),dl=$('dl'),notes=$('notes'),tb=$('sumTable');
@@ -1150,14 +1161,14 @@ function showResult(r){
     msg.className='status bad'; msg.textContent=r.err; return;
   }
   var songR=isGJ()&&state.service==='song';
-  $('resTitle').textContent=r['월']+(songR?'월 송영 서류 완성':'월 기록지 완성');
+  $('resTitle').textContent=r['월']+(songR?'월 송영 서류 완성':(r.fullBytes?'월 기록지 완성':'월 지출청구서 완성'));
   msg.className='status ok';
   msg.textContent=(songR?'송영 이용자 ':'아동 ')+r['아동수']+'명'+(r['지출']&&r['지출'].length?' · 영수증 '+r['지출'].length+'건':'')+' · 확인할 점 '+r.notes.length+'건. 점검표를 먼저 확인해 주세요.';
   var b1=el('button','primary',songR?'송영 제공현황·차량운행일지(한글) 받기':'계획서·기록지 엑셀 받기'); b1.type='button';
   b1.addEventListener('click',function(){saveFile(songR?String(r['전체']).split('/').pop():'방과후활동_'+r['월']+'월_계획서_기록지.xlsx',r.fullBytes)});
   var b2=el('button','ghost','점검표 엑셀 받기'); b2.type='button';
   b2.addEventListener('click',function(){saveFile('점검표_'+r['월']+'월.xlsx',r.chkBytes)});
-  dl.appendChild(b1);dl.appendChild(b2);
+  if(r.fullBytes) dl.appendChild(b1); dl.appendChild(b2);
   (r['추가']||[]).forEach(function(a){var b=el('button',/확인서/.test(a[0])?'primary':'ghost',a[0]);b.type='button';b.addEventListener('click',function(){saveFile(a[2],a[3])});dl.appendChild(b)});
   var xb=$('expBox'); xb.hidden=!(r['지출']&&r['지출'].length); var xt=$('expTable'); xt.innerHTML='';
   if(r['지출']&&r['지출'].length){
@@ -1167,7 +1178,7 @@ function showResult(r){
   }
   var byT={}; (r['요약']||[]).forEach(function(a){var t=a['담당']||'(담당 없음)';(byT[t]=byT[t]||[]).push(a['아동'])});
   var tnames=Object.keys(byT).sort(function(x,y){return x.localeCompare(y,'ko')});
-  if(tnames.length>1&&!songR){
+  if(tnames.length>1&&!songR&&r.fullBytes){
     var box=el('div','tsplit',''); box.appendChild(el('p','hint','선생님별로 따로 받기 — 그 선생님이 담당인 아이들의 계획서·기록지만 들어 있어요'));
     var row=el('div','tsplitRow','');
     tnames.forEach(function(t){

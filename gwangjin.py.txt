@@ -55,7 +55,8 @@ except ImportError:
 송영_주유비_따로 = True        # 외부활동이 없는 날 주유·차량정비 영수증은 송영 지출로 (방과후 지출내역확인서에서는 빠져요)
 # ---- 송영 서류 (홈페이지 '송영' 칸) ----
 사업_고르기 = '자동'           # 바우처 엑셀에 방과후·주간이 섞여 있을 때 '방과후' / '주간' 만 골라 써요 ('자동' = 섞여 있으면 주간이 있는지로)
-송영_서류 = False              # True = 기록지 대신 송영서비스 제공현황·차량운행일지·송영 지출내역확인서를 만들어요
+송영_서류 = False
+출력_서류 = ['기록지', '지출']      # 만들 서류: '기록지'(계획서·기록지 엑셀), '지출'(지출청구서·지출확인표)              # True = 기록지 대신 송영서비스 제공현황·차량운행일지·송영 지출내역확인서를 만들어요
 송영_주소 = {}                 # 아이마다 송영 장소(집) 주소. 예: {'홍길동': '서울 광진구 ○○로 00'}
 송영_기관이름 = '재활상담사회적협동조합'
 송영_차량번호 = '58두 0240'
@@ -79,7 +80,7 @@ except ImportError:
             '그룹_같은활동', '시작_30분부터', '시작_다음정시부터', '차량비는_외부활동', '시간표_특별활동_찾기', '활동이름_바꾸기',
             '자율활동_넣기', '자율활동_종류', '자율활동_이름', '송영_주유비_따로', '외부협력_30_채우기', '외부_채울_활동', '외부_최소비율', '그룹_겹침_배치',
             '사업_고르기', '송영_서류', '송영_주소', '송영_기관이름', '송영_차량번호', '송영_차종', '송영_운전원', '송영_운전하는_선생님',
-            '송영_대신_동승자', '송영_방향', '송영_탑승인원_뒤', '송영_급여유형', '송영_그룹단가', '송영_최대시간', '송영_비용', '송영_동승자', '송영_아이그룹', '송영_동승자_예외']
+            '송영_대신_동승자', '송영_방향', '송영_탑승인원_뒤', '송영_급여유형', '송영_그룹단가', '송영_최대시간', '송영_비용', '송영_동승자', '송영_아이그룹', '송영_동승자_예외', '축소사유_기본', '축소사유_아이별', '출력_서류']
 설정_설명 = {
     '처리할_월': "만들 달. 0이면 결제내역에서 가장 마지막 달을 만들어요. 예: 11",
     '외부강사는_내부': "True = '(외부강사)' 수업은 내부 시간으로 세요. False = 예전처럼 외부로 세요",
@@ -5717,14 +5718,23 @@ def main():
     os.makedirs(out, exist_ok=True)
     if 송영_서류:
         return 송영_실행(files, vrows, yr, m, kw, items, children, 점검, out)
-    if kw == '주간':
-        wb_o = 주간_양식_만들기(m, yr, base_hrs, children)
-        전체 = os.path.join(out, f'광진주간_{m}월_활동계획및기록지종합.xlsx')
+    서류 = [str(x) for x in (출력_서류 or ['기록지', '지출'])]
+    기록지_출력 = '기록지' in 서류 or not any(x in 서류 for x in ('기록지', '지출'))
+    지출_출력 = '지출' in 서류 or not any(x in 서류 for x in ('기록지', '지출'))
+    전체 = None
+    if 기록지_출력:
+        if kw == '주간':
+            wb_o = 주간_양식_만들기(m, yr, base_hrs, children)
+            전체 = os.path.join(out, f'광진주간_{m}월_활동계획및기록지종합.xlsx')
+        else:
+            wb_tpl = safe_load_wb(get_embedded_template_bytes())
+            wb_o = generate_month_record_plan_wb(wb_tpl, m, yr, base_svc, base_hrs, children)
+            전체 = os.path.join(out, f'광진방과후_{m}월_활동계획서_및_기록지.xlsx')
+        wb_o.save(전체)
     else:
-        wb_tpl = safe_load_wb(get_embedded_template_bytes())
-        wb_o = generate_month_record_plan_wb(wb_tpl, m, yr, base_svc, base_hrs, children)
-        전체 = os.path.join(out, f'광진방과후_{m}월_활동계획서_및_기록지.xlsx')
-    wb_o.save(전체)
+        print('계획서·기록지는 안 만들었어요 (지출청구서만 골랐어요)')
+    if not 지출_출력:
+        print('지출청구서는 안 만들었어요 (계획서·기록지만 골랐어요)')
 
     # 지출 확인표 (다시 올리면 '지출 엑셀'로 읽혀요)
     wx = openpyxl.Workbook(); ws = wx.active; ws.title = f'{m}월'
@@ -5743,10 +5753,13 @@ def main():
     ws.cell(n_, 3, '합계'); ws.cell(n_, 4, f'=SUMIF(H2:H{n_ - 1},"<>X",D2:D{n_ - 1})'); ws.cell(n_, 4).number_format = '#,##0'
     ws.cell(n_ + 2, 1, '※ 고칠 곳은 이 표에서 고치고, 이 파일을 다시 올려 [기록지 만들기]를 누르면 고친 내용으로 다시 만들어요. 빼고 싶은 줄은 [빼기] 칸에 X')
     표경로 = os.path.join(out, f'지출확인표_{m}월.xlsx')
-    wx.save(표경로)
+    if 지출_출력:
+        wx.save(표경로)
 
     확인서경로 = None
-    쓸 = [it for it in items if not it['빼기'] and not it.get('송영')]
+    쓸 = [it for it in items if not it['빼기'] and not it.get('송영')] if 지출_출력 else []
+    if 지출_출력 and not 쓸:
+        print('※ 지출청구서에 넣을 영수증이 없어요. 영수증 사진이나 지출 엑셀을 같이 올려 주세요')
     n_song = sum(1 for it in items if not it['빼기'] and it.get('송영'))
     if n_song:
         print(f"송영차량 주유·정비 {n_song}건은 외부활동이 없는 날이라 이 확인서에서 뺐어요 → '송영' 칸에서 송영 지출내역확인서로 나와요")
@@ -5754,7 +5767,7 @@ def main():
         확인서경로 = os.path.join(out, f"광진{'주간' if kw == '주간' else '방과후'}_{m}월_지출내역확인서.hwpx")
         n_i, tot, n_p = 확인서_만들기(확인서경로, yr, m, 쓸, 주간=(kw == '주간'))
         print(f'지출내역확인서: {n_i}건 · 총 {tot:,}원 · 사진 {n_p}장')
-    for it in items:
+    for it in (items if 지출_출력 else []):
         if '확인필요' in it['상태']:
             점검.append(('(지출)', it['날짜'], f"{it['금액']:,}원 {it['가게'] or it.get('확인서활동') or ''}: {it['상태']}"))
 
@@ -5778,11 +5791,11 @@ def main():
     점검경로 = os.path.join(out, '점검표.xlsx')
     wc.save(점검경로)
     print(f'\n끝! 아동 {len(children)}명 · 영수증 {len(items)}건 · 확인할 점 {len(점검)}건')
-    추가 = [['지출 확인표 엑셀 받기', 표경로, f'지출확인표_{m}월.xlsx']]
+    추가 = [['지출 확인표 엑셀 받기', 표경로, f'지출확인표_{m}월.xlsx']] if 지출_출력 else []
     if 확인서경로:
         추가.insert(0, ['지출내역확인서(한글) 받기', 확인서경로, os.path.basename(확인서경로)])
     return dict(월=m, 아동수=len(children), 전체파일=전체, 점검표=점검경로, 요약=요약, 추가파일=추가,
-                지출=[{k: (os.path.basename(v) if k == '사진' and v else v) for k, v in it.items() if k in ('날짜', '시간', '가게', '금액', '참여자', '상태', '사진', '확인서활동', '빼기')} for it in items])
+                지출=[{k: (os.path.basename(v) if k == '사진' and v else v) for k, v in it.items() if k in ('날짜', '시간', '가게', '금액', '참여자', '상태', '사진', '확인서활동', '빼기')} for it in (items if 지출_출력 else [])])
 
 
 if __name__ == '__main__':
