@@ -3772,7 +3772,7 @@ def 기록지_만들기(vrows, is_j, yr, m, files, items, 점검):
             print(f'같은 그룹·같은 시간인데 활동이 달랐던 {n_}칸을 같은 활동으로 맞췄어요')
         for nm_, d_ in dict.fromkeys((a, b) for a, b, _ in 알림_):
             점검.append((nm_, f'{m}/{d_}', '같은 선생님 그룹이라 안전교육을 같이 한 것으로 맞췄어요. 안전교육 엑셀(참여 이용자)에도 이 아이 이름을 넣어 주세요'))
-    if 외부협력_30_채우기 and not is_j:          # 30% 채우기는 방과후만 (주간은 예전 기록 그대로)
+    if 외부협력_30_채우기:
         _외부30_채우기(children, m, 점검)
     if 활동이름_바꾸기:
         for ch in children:
@@ -3958,6 +3958,11 @@ def _채울칸(l):
     return l.startswith('자율활동') or bool(re.search(r'개인별|자유활동|자유학습|맞춤활동', l))
 
 
+def _채울칸2(l):
+    """자율활동 칸을 다 바꿔도 모자랄 때(주간 송영 이용자 등): 아침 기초체력단련 → 실내체육 순서로 바꿔요"""
+    return bool(re.search(r'기초체력단련|아침\s*체조|실내체육', l)) and '(협)' not in l
+
+
 def _외부30_채우기(children, m, 점검):
     """한 달 외부+협력이 최소 비율(30%)이 안 되는 아이: 평일 자율활동 칸을 외부활동으로 바꿔요. 같은 날 같은 선생님 그룹은 같은 시간을 같이 바꿔요."""
     목표 = float(외부_최소비율 or 30) / 100
@@ -3971,7 +3976,8 @@ def _외부30_채우기(children, m, 점검):
         st = rec.get('staff')
         return [(c2, r2) for c2 in children for r2 in c2['records'] if r2['day'] == rec['day'] and r2.get('staff') == st and r2['acts']]
     바뀐 = {}
-    for _ in range(3):
+    for 회 in range(4):
+        칸됨 = _채울칸 if 회 < 3 else (lambda l: _채울칸(l) or _채울칸2(l))
         for ch in sorted(children, key=비율):
             if 비율(ch) >= 목표 - 1e-9:
                 continue
@@ -3980,9 +3986,9 @@ def _외부30_채우기(children, m, 점검):
                 if not rec['acts'] or rec.get('dow') == '토':
                     continue
                 for a, b, l in (_칸들(rec['acts']) or []):
-                    if _채울칸(l):
-                        후보.append((-(b - a), rec['day'], a, b, rec))
-            for _, d, a, b, rec in sorted(후보, key=lambda x: (x[0], x[1], x[2])):
+                    if 칸됨(l):
+                        후보.append((0 if _채울칸(l) else (1 if '기초체력' in l or '체조' in l else 2), -(b - a), rec['day'], a, b, rec))
+            for _, _, d, a, b, rec in sorted(후보, key=lambda x: x[:4]):
                 if 비율(ch) >= 목표 - 1e-9:
                     break
                 for c2, r2 in 그룹(rec):
@@ -3991,7 +3997,7 @@ def _외부30_채우기(children, m, 점검):
                         continue
                     고침 = False
                     for sg in segs:
-                        if _채울칸(sg[2]) and sg[0] < b and sg[1] > a:
+                        if 칸됨(sg[2]) and sg[0] < b and sg[1] > a:
                             lo, hi = max(sg[0], a), min(sg[1], b)
                             if lo == sg[0] and hi == sg[1]:
                                 sg[2] = 글
