@@ -610,37 +610,65 @@ async function prepPhotos(){
              list.push({name:f.name.replace(/\.(png|jpe?g)$/i,'.jpg'),src:bmp,file:f}); }
     }catch(e){ notify('"'+f.name+'" 을(를) 열지 못했어요'); }
   }
-  try{
-    rs.textContent='영수증 글자 읽기 준비 중… (처음 한 번은 1분쯤 걸려요)';
-    if(!window.Tesseract) await within(loadScript('https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js'),30000);
-    worker=await within(Tesseract.createWorker(['kor','eng']),120000);
-    try{ await worker.setParameters({tessedit_pageseg_mode:'6'}); }catch(e){}
-  }catch(e){ worker=null; }
+  // ★ 빠르게: ① 한 번 읽은 사진은 이 컴퓨터에 기억해 두고 다시 안 읽어요 ② 여러 장을 동시에 읽어요 ③ 똑바로 찍힌 사진은 방향 찾기를 건너뛰어요
+  var OCRV='ocr1:', done=0, workers=[];
+  function okey(it){ var by=it.file?it.file.bytes:null, n=by?by.byteLength:(it.src.width*10000+it.src.height), h=0;
+    if(by){ var u=new Uint8Array(by), st=Math.max(1,Math.floor(u.length/4000)); for(var q=0;q<u.length;q+=st){h=(h*31+u[q])|0} }
+    return OCRV+it.name+':'+n+':'+h; }
+  var todo=[];
   for(var i=0;i<list.length;i++){
-    var it=list[i], rot=0, text='';
+    var it=list[i], hit=null; try{hit=JSON.parse(localStorage.getItem(okey(it))||'null')}catch(e){}
+    if(hit&&typeof hit.t==='string'){ it.text=hit.t; it.rot=hit.r||0; } else todo.push(it);
+  }
+  if(todo.length){
     try{
-      if(worker){
-        rs.textContent='영수증 읽는 중… '+(i+1)+' / '+list.length+' (방향 찾는 중)';
-        var best=-1;
-        for(var r of [0,90,270,180]){
-          var t=((await within(worker.recognize(canvasFrom(it.src,1000,r)),60000)).data||{}).text||'', sc=ocrScore(t);
-          if(sc>best){best=sc;rot=r}
-          if(r===0&&sc>=25)break;
-        }
-        rs.textContent='영수증 읽는 중… '+(i+1)+' / '+list.length;
-        text=((await within(worker.recognize(canvasFrom(it.src,2000,rot)),90000)).data||{}).text||'';
-        if(/coupang|쿠팡|거래\s*명\s*세/i.test(text)){
-          rs.textContent='영수증 읽는 중… '+(i+1)+' / '+list.length+' (표 자세히 읽는 중)';
-          var t2=((await within(worker.recognize(tableClean(canvasFrom(it.src,5200,rot))),120000)).data||{}).text||'';
-          text=text+'\n'+t2;
-        }
+      rs.textContent='영수증 글자 읽기 준비 중… (처음 한 번은 1분쯤 걸려요)';
+      if(!window.Tesseract) await within(loadScript('https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js'),30000);
+      var nW=Math.min(todo.length,Math.max(2,Math.min(4,(navigator.hardwareConcurrency||4)>>1)));
+      var mk=async function(){var w=await within(Tesseract.createWorker(['kor','eng']),120000); try{await w.setParameters({tessedit_pageseg_mode:'6'})}catch(e){} return w};
+      var first=await mk(); workers.push(first); worker=first;
+      for(var wi=1;wi<nW;wi++){ try{workers.push(await mk())}catch(e){break} }
+    }catch(e){ worker=null; }
+  }
+  async function readOne(w,it){
+    var rot=0, text='';
+    var t0=((await within(w.recognize(canvasFrom(it.src,2000,0)),90000)).data||{}).text||'';
+    if(ocrScore(t0)>=25){ text=t0; }
+    else{
+      var best=-1;
+      for(var r of [0,90,270,180]){
+        var t=((await within(w.recognize(canvasFrom(it.src,1000,r)),60000)).data||{}).text||'', sc=ocrScore(t);
+        if(sc>best){best=sc;rot=r}
       }
-      var small=await toJpeg(canvasFrom(it.src,1400,rot));
+      text=rot===0?t0:(((await within(w.recognize(canvasFrom(it.src,2000,rot)),90000)).data||{}).text||'');
+    }
+    if(/coupang|쿠팡|거래\s*명\s*세/i.test(text)){
+      var t2=((await within(w.recognize(tableClean(canvasFrom(it.src,5200,rot))),120000)).data||{}).text||'';
+      text=text+'\n'+t2;
+    }
+    it.text=text; it.rot=rot;
+    try{ localStorage.setItem(okey(it),JSON.stringify({t:text,r:rot})) }catch(e){}
+  }
+  if(workers.length){
+    var q=0, tot=todo.length;
+    rs.textContent='영수증 읽는 중… 0 / '+tot+' (동시에 '+workers.length+'장씩)';
+    await Promise.all(workers.map(async function(w){
+      while(q<todo.length){ var it=todo[q++];
+        try{ await readOne(w,it) }catch(e){ it.text=it.text||'' }
+        done++; rs.textContent='영수증 읽는 중… '+done+' / '+tot+' (동시에 '+workers.length+'장씩)'; }
+    }));
+  }
+  for(var i=0;i<list.length;i++){
+    var it=list[i];
+    try{
+      var small=await toJpeg(canvasFrom(it.src,1400,it.rot||0));
       if(it.file){ it.file.small=small; it.file.name=it.name; } else state.extra.push({name:it.name,small:small});
-      ocr[it.name]=text;
+      ocr[it.name]=it.text||'';
     }catch(e){ ocr[it.name]=ocr[it.name]||''; }
   }
-  try{ if(worker) await worker.terminate(); }catch(e){}
+  for(var wj=1;wj<workers.length;wj++){ try{ await workers[wj].terminate() }catch(e){} }
+  if(!todo.length) worker=true;
+  try{ if(worker&&worker.terminate) await worker.terminate(); }catch(e){}
   if(!worker) notify('글자 읽기를 못 켜서 영수증 내용은 지출 확인표에서 확인해 주세요');
   rs.textContent='기록지·확인서 만드는 중…';
   return ocr;
