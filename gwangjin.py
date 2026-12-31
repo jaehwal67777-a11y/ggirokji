@@ -4532,12 +4532,15 @@ def 확인서_채우기(items, children, active_hr_kids, m, 점검):
                 if 후보:
                     후보.sort()
                     dd0, lbl0 = 후보[0][1], 후보[0][2]
-                    같은종류 = 종류말 if re.search(종류말, lbl0) else r'요리|나눔|쿠킹|베이킹'
-                    아이들 = sorted({s_[3] for dd in 뒤 for s_ in by_day.get(dd, []) if re.search(같은종류, s_[2])})
+                    # 참여자: 넣은 활동의 앞 이름(핑거푸드, 표현활동 …)이 기록지에 들어간 아이만
+                    머리 = re.sub(r'\(.*?\)|\s', '', lbl0.split('-')[0]) or lbl0
+                    if '김장' in lbl0 or re.search(r'외부|탐방|체험', 머리):
+                        머리 = '김장' if '김장' in lbl0 else re.sub(r'\s', '', lbl0.split('-', 1)[-1])
+                    아이들 = sorted({s_[3] for dd in 뒤 for s_ in by_day.get(dd, []) if 머리 in re.sub(r'\s', '', s_[2])})
                     it['확인서활동'] = lbl0
                     if not it['참여자']:
                         it['참여자'] = ', '.join(아이들)
-                    it['상태'] = it['상태'] or f'정상매칭(온라인 구매 → {m}/{dd0} {lbl0} · 참여자는 {m}/{d} 이후 {"예술" if 종류말 == 예술말 else ("김장" if 종류말 == "김장" else "핑거푸드")} 활동 아이 모두)'
+                    it['상태'] = it['상태'] or f"정상매칭(온라인 구매 → {m}/{dd0} {lbl0} · 참여자는 {m}/{d} 이후 기록지에 '{머리}'가 있는 아이)"
                     if not it.get('사진'):
                         it['상태'] += ' · 사진 없음'
                     continue
