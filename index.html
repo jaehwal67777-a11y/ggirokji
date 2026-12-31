@@ -624,7 +624,7 @@ async function prepPhotos(){
     try{
       rs.textContent='영수증 글자 읽기 준비 중… (처음 한 번은 1분쯤 걸려요)';
       if(!window.Tesseract) await within(loadScript('https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js'),30000);
-      var nW=Math.min(todo.length,Math.max(2,Math.min(4,(navigator.hardwareConcurrency||4)>>1)));
+      var nW=Math.min(todo.length,Math.max(2,Math.min(4,navigator.hardwareConcurrency||4)));
       var mk=async function(){var w=await within(Tesseract.createWorker(['kor','eng']),120000); try{await w.setParameters({tessedit_pageseg_mode:'6'})}catch(e){} return w};
       var first=await mk(); workers.push(first); worker=first;
       for(var wi=1;wi<nW;wi++){ try{workers.push(await mk())}catch(e){break} }
