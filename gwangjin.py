@@ -3127,6 +3127,7 @@ def _금액들(줄):
 
 
 _합계말 = r'총\s*합\s*계|판\s*매\s*합\s*계|결\s*제\s*금|승\s*인\s*금|정\s*산\s*금\s*액|총\s*결\s*제|받\s*을\s*금\s*액|청\s*구\s*금\s*액|주\s*차\s*요\s*금|합\s*계|총\s*액|간\s*편\s*결\s*제'
+_큰합계말 = r'결\s*제\s*금\s*액|결\s*제\s*액|총\s*합\s*계|총\s*계|합\s*계\s*금\s*액|총\s*금\s*액|총\s*액|받\s*을\s*금\s*액|받\s*은\s*금\s*액|청\s*구\s*금\s*액|이\s*체\s*금\s*액|출\s*금\s*금\s*액|출\s*금\s*액|보\s*낸\s*금\s*액|송\s*금\s*액|이\s*체\s*액'
 _번호말 = r'카\s*드\s*번|번\s*호|승\s*인\s*번|No|NO|사업자|전화|TEL|Tel|일련|가맹점\s*번|CAT|TID'
 
 
@@ -3178,19 +3179,27 @@ def _사진_정보(path, ocr, yr, m):
         vs = _금액들(줄)
         if not vs:
             continue
+        부가줄 = re.search(r'부\s*가|(?<![가-힣])가\s*세|공\s*급\s*가|과\s*세\s*(물\s*품|매\s*출|합\s*계)|면\s*세|봉\s*사\s*료', 줄)
         if re.search(r'실\s*제\s*[총종중]|[총종중]\s*결\s*제\s*금', 줄):
             for v in vs[-1:]:
                 점수[v] = 점수.get(v, 0) + 8
+        elif not 부가줄 and re.search(_큰합계말, 줄):
+            # 결제금액·총합계·총계·받을금액·이체금액·출금금액 → 부가세 포함 최종 금액
+            for v in vs[-1:]:
+                점수[v] = 점수.get(v, 0) + 6
         elif re.search(_합계말, 줄) and not re.search(r'과\s*세\s*합\s*계|면\s*세|공\s*급|부\s*가|할\s*인|포\s*인\s*트|잔\s*액|거\s*래\s*액', 줄):
             for v in vs[-1:]:
                 점수[v] = 점수.get(v, 0) + 3
-        elif re.search(r'원', 줄):
+        elif re.search(r'원', 줄) and not 부가줄:
             for v in vs:
                 점수[v] = 점수.get(v, 0) + 1
     for k_, 줄 in enumerate(줄들[:-1]):
         if re.search(r'실\s*제\s*[총종중]', 줄) and not _금액들(줄):
             for v in _금액들(줄들[k_ + 1])[:1]:
                 점수[v] = 점수.get(v, 0) + 8
+        elif re.search(_큰합계말, 줄) and not _금액들(줄) and not re.search(r'부\s*가|공\s*급', 줄):
+            for v in _금액들(줄들[k_ + 1])[-1:]:          # '결제금액' 글자 다음 줄에 금액만 있는 영수증
+                점수[v] = 점수.get(v, 0) + 5
     공급, 부가 = [], []
     for 줄 in 줄들:
         mm = re.search(r'부\s*가|(?<![가-힣])가\s*세', 줄)
@@ -3220,7 +3229,12 @@ def _사진_정보(path, ocr, yr, m):
                     not re.search(r'매출|전표|영수증|승인|카드|거래명세|맹점|주소|사업자|대표|전화|매장|본사', t_):
                 info['가게'] = t_; break
     low = 글.lower()
-    if 'coupang' in low or '쿠팡' in 글 or '거래명세' in 글:
+    if re.search(r'이\s*체|출\s*금|송\s*금', 글) and not re.search(r'카\s*드|승\s*인\s*번', 글):
+        info['종류'] = '이체'          # 이체·출금 확인증: 받는 분 이름을 가게로
+        mm = re.search(r'(?:받\s*는\s*(?:분|사람)|입\s*금\s*(?:자|받는\s*분)|예\s*금\s*주|수\s*취\s*인|받는\s*분\s*통장\s*표시)\s*[:：]?\s*([가-힣()㈜A-Za-z0-9 ]{2,20})', 글)
+        if mm:
+            info['가게'] = mm.group(1).strip()
+    elif 'coupang' in low or '쿠팡' in 글 or '거래명세' in 글:
         info['종류'] = '온라인'; info['가게'] = info['가게'] if '쿠팡' in info['가게'] else '쿠팡'
     elif re.search(r'주\s*차', 글):
         info['종류'] = '주차'
@@ -3289,7 +3303,7 @@ def 지출_모으기(files, m, yr, ocr, 점검):
         if 카드 and s['날짜']:
             상태 = 상태 or '확인필요(카드 이용내역에 없는 영수증)'
         items.append(dict(출처='사진', 날짜=s['날짜'], 시간=s['시간'], raw_t=s['시간'], 금액=s['금액'], 프로그램='', 참여자='',
-                          가게=s['가게'], 사진=s['경로'], 결제방법='카드결제', 빼기=False, 기록지제외=not (s['날짜'] and s['시간']),
+                          가게=s['가게'], 사진=s['경로'], 결제방법='계좌이체' if s['종류'] == '이체' else '카드결제', 빼기=False, 기록지제외=not (s['날짜'] and s['시간']),
                           상태=상태, 종류=s['종류'], 글=s['글']))
         s['_쓴'] = True
     # 4) 사진 없는 카드/통장 출금: 사진을 올렸다면 넣지 않아요 (급여·보험·개인 이름 이체 등). 강사비 받는 분은 넣어요
