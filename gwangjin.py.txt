@@ -1857,10 +1857,72 @@ def cell_merged(ws, r, c):
                 return str(v).strip()
     return ""
 
+def _긴_시간표(ws):
+    """한 줄에 '날짜 | 요일 | 시간(15:00-16:00) | 프로그램' 모양 시간표. 날짜마다 다른 시간표라 주차 대신 날짜로 저장해요."""
+    머리 = None
+    for r in range(1, min(ws.max_row, 10) + 1):
+        cols = {}
+        for c in range(1, min(ws.max_column, 15) + 1):
+            v = re.sub(r'\s+', '', str(ws.cell(r, c).value or ''))
+            if v in ('날짜', '일', '일자') and '날' not in cols:
+                cols['날'] = c
+            elif v in ('시간', '시각', '시간대') and '시' not in cols:
+                cols['시'] = c
+            elif ('시간표' in v or '프로그램' in v or '활동' in v or '내용' in v) and '글' not in cols:
+                cols['글'] = c
+        if {'날', '시', '글'} <= set(cols):
+            머리 = (r, cols); break
+    if not 머리:
+        return None
+    hr, cols = 머리
+    hs, sm, wr = {}, {}, {}
+    for r in range(hr + 1, ws.max_row + 1):
+        dv, tv, lv = ws.cell(r, cols['날']).value, ws.cell(r, cols['시']).value, ws.cell(r, cols['글']).value
+        if dv is None or tv is None or lv in (None, ''):
+            continue
+        if isinstance(dv, (datetime.datetime, datetime.date)):
+            d = dv.day
+        else:
+            mm = re.search(r'(\d{1,2})\s*$', str(dv).split('/')[-1].replace('일', '').strip())
+            if not mm:
+                continue
+            d = int(mm.group(1))
+        tm = re.search(r'(\d{1,2})\s*[:시]\s*(\d{0,2})\s*분?\s*[-~∼]\s*(\d{1,2})\s*[:시]?\s*(\d{0,2})', str(tv))
+        if not tm:
+            continue
+        h1 = int(tm.group(1)) + (int(tm.group(2) or 0) / 60)
+        h2 = int(tm.group(3)) + (int(tm.group(4) or 0) / 60)
+        글 = clean_sched_text(str(lv)).replace('\n', ' ').strip()
+        if not 글 or 글.lower() in ('x', '-', '휴무', '휴관', '휴원'):
+            continue
+        if 글.startswith('(협)'):                       # (협)스포츠활동-볼링장 → 스포츠활동-볼링장(협)
+            글 = 글[3:].strip() + '(협)'
+        wr[d] = (d, d)
+        요 = re.sub(r'\s+', '', str(ws.cell(r, cols.get('요', 0)).value or '')) if cols.get('요') else ''
+        for c in range(1, min(ws.max_column, 15) + 1):
+            v = re.sub(r'\s+', '', str(ws.cell(hr, c).value or ''))
+            if v == '요일':
+                요 = re.sub(r'\s+', '', str(ws.cell(r, c).value or ''))[:1]
+        if 요 == '토' or (h2 - h1 >= 5 and h1 < 12):
+            if 요 == '토' and h1 < 12:
+                sm[d] = norm_sat_title(글)
+            continue
+        if not 요:
+            continue
+        h = int(h1)
+        while h < h2 - 1e-9:
+            hs[(h, 요, d)] = 글
+            h += 1
+    return (hs, sm, wr) if hs or sm else None
+
+
 def parse_single_schedule_ws(ws, is_weekly=False):
     hs, sm, wr = {}, {}, {}
     if not ws:
         return hs, sm, wr
+    _긴 = _긴_시간표(ws)
+    if _긴:
+        return _긴
 
     ign_vals = {'nan', 'none', 'x', '-', '없음', '휴무', '휴관', '휴원', '신정(휴원)', '설날(휴무)', '휴무(대체공휴일)', '대체공휴일', '한글날', '휴무(추석)'}
     ign_sat = ign_vals | {'토', '토요일', '토요일 외부활동', '토요외부활동'}
@@ -3669,8 +3731,10 @@ def 기록지_만들기(vrows, is_j, yr, m, files, items, 점검):
 
 
 def _그룹_겹침_배치(children, hs, wr, 점검):
-    """방과후 평일: 같은 날 같은 선생님 그룹이 가장 많이 같이 있는 시간에 시간표 1부(1시간)·2부(1시간)를 넣고,
-       나머지 시간(안 겹치는 시간)은 자율활동으로. 송영·안전교육·특별활동·영수증 활동 같은 정해진 칸은 그대로 둬요."""
+    """방과후 평일: 그날 시간표의 '메인 프로그램'(1부·2부 순서는 상관없이)을 같은 날 같은 선생님 그룹이
+       가장 많이 같이 있는 시간에 먼저 넣고, 그 뒤 시간은 시간표의 일상생활·개인별 활동(없으면 자율활동),
+       메인 앞 시간은 자율활동. 송영·안전교육·특별활동·영수증 활동 같은 정해진 칸은 그대로 둬요."""
+    보조글 = re.compile(r'일상생활|개인별|맞춤활동|자율|하원|귀가|등원|자유학습|자유활동')
     묶음 = {}
     for ch in children:
         for rec in ch['records']:
@@ -3681,11 +3745,29 @@ def _그룹_겹침_배치(children, hs, wr, 점검):
         dow = recs[0].get('dow')
         wi = get_week_idx_from_day(d, wr)
         seed = sum(ord(c) for c in str(st or ''))
-        L1 = norm_weekday_act(hs.get((15, dow, wi)), d, seed) or None
-        L2 = norm_weekday_act(hs.get((16, dow, wi)), d, seed) or None
-        if not L1 and not L2:
+        줄 = []                                    # 시간표 순서대로 [글, 시간]
+        for h in range(13, 22):
+            raw = hs.get((h, dow, wi))
+            if not raw:
+                continue
+            l = norm_weekday_act(raw, d, seed)
+            if 줄 and 줄[-1][0] == l:
+                줄[-1][1] += 1
+            else:
+                줄.append([l, 1])
+        메인 = []
+        for l, n in 줄:
+            if 보조글.search(l):
+                continue
+            hit = next((x for x in 메인 if x[0] == l), None)
+            if hit:
+                hit[1] += n
+            else:
+                메인.append([l, n])
+        보조 = [[l, n] for l, n in 줄 if 보조글.search(l)]
+        if not 메인:
             continue
-        시간표글 = {x for x in (L1, L2) if x} | {norm_weekday_act(hs.get((h, dow, wi)), d, seed) for h in (14, 17, 18, 19) if hs.get((h, dow, wi))}
+        시간표글 = {l for l, _ in 줄}
         자율 = 자율이름(d, seed)
 
         def 움직여도(l):
@@ -3700,7 +3782,6 @@ def _그룹_겹침_배치(children, hs, wr, 점검):
             칸모음.append(segs)
         if not 칸모음:
             continue
-        # 30분 칸마다 몇 명이 (움직여도 되는 칸으로) 있는지
         cnt = {}
         for segs in 칸모음:
             for a, b, l in segs:
@@ -3710,17 +3791,25 @@ def _그룹_겹침_배치(children, hs, wr, 점검):
                             cnt[t] = cnt.get(t, 0) + 1
         if not cnt:
             continue
-        블록 = [x for x in (L1, L2) if x]
-        if len(블록) == 2 and L1 == L2:
-            블록 = [L1, L1]
-        # 그룹이 쓸 수 있는 30분 칸들을 시간 순서로 늘어놓고, 가장 많이 겹치는 연속 n칸(정해진 칸은 건너뛰어요)에 1부·2부
         U = sorted(cnt)
-        n칸 = 2 * len(블록)
-        best_i = max(range(max(1, len(U) - n칸 + 1)), key=lambda i: (sum(cnt[t] for t in U[i:i + n칸]), -abs(U[i] - 900)))
-        자리 = {t: 블록[k // 2] for k, t in enumerate(U[best_i:best_i + n칸])}
-        def 자리글(t):
-            return 자리.get(t)
-        통째외부 = next((x for x in 블록 if is_true_ext_outing(x)), None)
+        # 아이들이 있는 시간이 메인 프로그램 시간보다 짧으면 메인 프로그램을 나눠서 줄여요 (두 프로그램 다 들어가게)
+        길이들 = sorted(sum(1 for a, b, l in segs if 움직여도(l) for _ in range(a, b, 30)) for segs in 칸모음)
+        보통 = 길이들[len(길이들) // 2] if 길이들 else 0
+        전체 = sum(2 * n for _, n in 메인)
+        if 보통 and 보통 < 전체 and len(메인) >= 2:
+            k = max(1, min(len(메인), 2, 보통 // 2))          # 메인은 최대 2개까지, 하나에 1시간 이상
+            몫 = max(2, 보통 // k)
+            몫 -= 몫 % 2
+            메인 = [[l, min(n, 몫 / 2)] for l, n in 메인[:k]] + [[l, n] for l, n in 메인[k:]]
+        메인칸 = [l for l, n in 메인 for _ in range(int(round(2 * n)))]
+        n칸 = len(메인칸)
+        best_i = max(range(max(1, len(U) - n칸 + 1)), key=lambda i: (sum(cnt[t] for t in U[i:i + n칸]), -i))
+        자리 = {t: 메인칸[k] for k, t in enumerate(U[best_i:best_i + n칸])}
+        끝칸 = U[min(len(U), best_i + n칸) - 1] if U else 0
+        보조칸 = [l for l, n in 보조 for _ in range(2 * n)]
+        뒤 = [t for t in U if t > 끝칸]
+        뒤자리 = {t: (보조칸[k] if k < len(보조칸) else (보조칸[-1] if 보조칸 else 자율)) for k, t in enumerate(뒤)}
+        통째외부 = next((l for l, _ in 메인 if is_true_ext_outing(l)), None)
         for rec, segs in zip(recs, 칸모음):
             new = []
             for a, b, l in segs:
@@ -3729,7 +3818,13 @@ def _그룹_겹침_배치(children, hs, wr, 점검):
                 t = a
                 while t < b:
                     t2 = min(b, (t // 30 + 1) * 30)
-                    lab = 통째외부 or 자리글(t - t % 30) or 자율
+                    k = t - t % 30
+                    if k in 자리:
+                        lab = 자리[k]
+                    elif k in 뒤자리:
+                        lab = 뒤자리[k] if not (통째외부 and not 보조) else 통째외부
+                    else:
+                        lab = 통째외부 or 자율
                     new.append([t, t2, lab])
                     t = t2
             글 = _칸글(new)
@@ -3738,7 +3833,7 @@ def _그룹_겹침_배치(children, hs, wr, 점검):
                 rec['acts'] = 글
                 _시간_다시(rec)
     if 바꾼:
-        print(f'시간표 1부·2부를 그룹이 가장 많이 겹치는 시간에 넣었어요 ({바꾼}일·명)')
+        print(f'시간표 메인 프로그램을 그룹이 가장 많이 겹치는 시간에 먼저 넣었어요 ({바꾼}일·명)')
 
 
 def _칸들(acts):
@@ -3776,6 +3871,11 @@ def _시간_다시(rec):
     rec['ext_h'], rec['coop_h'] = round(ext_h, 2), round(coop_h, 2)
 
 
+def _채울칸(l):
+    """30%를 채울 때 바꿔도 되는 칸: 자율활동, 개인별 맞춤·자유활동 (일상생활·식사·등원은 그대로)"""
+    return l.startswith('자율활동') or bool(re.search(r'개인별|자유활동|자유학습|맞춤활동', l))
+
+
 def _외부30_채우기(children, m, 점검):
     """한 달 외부+협력이 최소 비율(30%)이 안 되는 아이: 평일 자율활동 칸을 외부활동으로 바꿔요. 같은 날 같은 선생님 그룹은 같은 시간을 같이 바꿔요."""
     목표 = float(외부_최소비율 or 30) / 100
@@ -3798,7 +3898,7 @@ def _외부30_채우기(children, m, 점검):
                 if not rec['acts'] or rec.get('dow') == '토':
                     continue
                 for a, b, l in (_칸들(rec['acts']) or []):
-                    if l.startswith('자율활동'):
+                    if _채울칸(l):
                         후보.append((-(b - a), rec['day'], a, b, rec))
             for _, d, a, b, rec in sorted(후보, key=lambda x: (x[0], x[1], x[2])):
                 if 비율(ch) >= 목표 - 1e-9:
@@ -3809,7 +3909,7 @@ def _외부30_채우기(children, m, 점검):
                         continue
                     고침 = False
                     for sg in segs:
-                        if sg[2].startswith('자율활동') and sg[0] < b and sg[1] > a:
+                        if _채울칸(sg[2]) and sg[0] < b and sg[1] > a:
                             lo, hi = max(sg[0], a), min(sg[1], b)
                             if lo == sg[0] and hi == sg[1]:
                                 sg[2] = 글
