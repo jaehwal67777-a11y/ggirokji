@@ -330,6 +330,7 @@ pre.log{margin:0;max-height:260px;overflow:auto;background:var(--code);border-ra
         <div class="gjCard">
           <h3>자율활동</h3>
           <label class="tg"><input type="checkbox" data-k="자율활동_넣기" data-def="0"> 시간표 프로그램은 <b>1시간만</b> 넣고 남는 시간은 <b>자율활동</b>으로 <span class="sub">(끄면 같은 프로그램을 1시간 넘게 이어서 써요)</span></label>
+          <label class="tg"><input type="checkbox" data-k="그룹_겹침_배치" data-def="1"> 방과후 시간표 <b>1부·2부</b>는 같은 그룹이 <b>가장 많이 겹치는 시간</b>에 넣고, 안 겹치는 시간은 <b>자율활동</b>으로 <span class="sub">(끄면 1부 15시·2부 16시 고정)</span></label>
           <label class="tg"><input type="checkbox" data-k="외부협력_30_채우기" data-def="1"> 외부+협력이 <input type="number" data-k="외부_최소비율" data-def="30" min="0" max="100" style="width:56px">% 가 안 되면 자율활동 칸을 <input type="text" data-k="외부_채울_활동" data-def="지역사회탐방-어린이대공원" style="width:200px"> (으)로 바꿔서 채우기 <span class="sub">(영수증 없어도 돼요 · 같은 그룹은 같이)</span></label>
           <div class="gjRow">기록지에 적는 방법
             <div class="seg" id="jaSeg"><button type="button" data-v="자세히" aria-pressed="true">자율활동-퍼즐</button><button type="button" data-v="짧게" aria-pressed="false">그냥 자율활동</button></div>
@@ -822,7 +823,7 @@ function pyStr(v){ if(v===true)return 'True'; if(v===false)return 'False'; if(ty
 var GJWHY={'그룹_같은활동':'같은 날 같은 선생님 그룹은 같은 시간에 같은 활동','시간표_특별활동_찾기':'시간표에서 한 주만 다른 칸은 특별활동으로','외부강사는_내부':"'(외부강사)' 수업은 내부 시간으로",
   '시작_30분부터':'결제 시작이 이 분 이상이면 30분에 활동 시작','시작_다음정시부터':'결제 시작이 이 분 이상이면 다음 정시에 활동 시작','차량비는_외부활동':'주차·주유·통행료는 그날 외부활동 비용으로','송영_주유비_따로':'외부활동 없는 날 주유·차량정비는 송영 지출로',
   '수입_금액':"지출내역확인서 1쪽 '수입' 칸 금액",'추가_휴일':'공휴일 목록에 없는 쉬는 날','결제오류_인력바꾸기':'결제를 다른 선생님 이름으로 잘못 한 날','활동이름_바꾸기':'기록지 활동 이름 바꾸기',
-  '강사비_받는분':'강사비를 계좌이체로 받는 분','자율활동_넣기':'True = 시간표 프로그램은 1시간만, 남는 시간은 자율활동 / False = 1시간 넘게 이어서','외부협력_30_채우기':'외부+협력이 최소 비율이 안 되면 자율활동을 외부활동으로','외부_최소비율':'외부+협력 최소 비율(%)','외부_채울_활동':'30% 채울 때 넣을 외부활동','자율활동_종류':'자율활동에 돌아가며 들어갈 것','자율활동_이름':"'자세히' = 자율활동-퍼즐 / '짧게' = 그냥 자율활동",'재료비_글자':'이 글자가 가게 이름·영수증에 있으면 무조건 프로그램 재료비 (나머지는 프로그램비)','카드내역_뺄_글자':'카드/통장 내역에서 지출로 안 보는 글자'};
+  '강사비_받는분':'강사비를 계좌이체로 받는 분','자율활동_넣기':'True = 시간표 프로그램은 1시간만, 남는 시간은 자율활동 / False = 1시간 넘게 이어서','그룹_겹침_배치':'1부·2부는 그룹이 가장 많이 겹치는 시간에, 나머지는 자율활동','외부협력_30_채우기':'외부+협력이 최소 비율이 안 되면 자율활동을 외부활동으로','외부_최소비율':'외부+협력 최소 비율(%)','외부_채울_활동':'30% 채울 때 넣을 외부활동','자율활동_종류':'자율활동에 돌아가며 들어갈 것','자율활동_이름':"'자세히' = 자율활동-퍼즐 / '짧게' = 그냥 자율활동",'재료비_글자':'이 글자가 가게 이름·영수증에 있으면 무조건 프로그램 재료비 (나머지는 프로그램비)','카드내역_뺄_글자':'카드/통장 내역에서 지출로 안 보는 글자'};
 var GJDEF={'자율활동_종류':['퍼즐','보드게임','독서','문제집'],'재료비_글자':['쿠팡','coupang','로켓배송'],'카드내역_뺄_글자':['급여','월급','상여','퇴직','보험','연금','공단','국세','지방세','세금','원천세','부가세','이체','송금','수수료','이자','대출','카드대금','자동이체','공과금','관리비','임대료','월세','통신','전기요금','가스요금','수도요금','보증금','환불','취소']};
 function gjVal(k,def){var v=pyParse(cfgGet(k));return (v===null||v===undefined)?def:v}
 function chipList(box,items,label,onDel){box.textContent='';items.forEach(function(it,i){var c=el('span','chip','');c.appendChild(document.createTextNode(label(it)));var x=el('button','','×');x.type='button';x.setAttribute('aria-label','빼기');x.addEventListener('click',function(){onDel(i)});c.appendChild(x);box.appendChild(c)});if(!items.length)box.appendChild(el('span','sub','(없음)'))}
