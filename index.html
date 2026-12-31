@@ -85,6 +85,8 @@ pre.log{margin:0;max-height:260px;overflow:auto;background:var(--code);border-ra
 .tg input{margin-top:5px;width:18px;height:18px;accent-color:var(--accent)}
 .gjRow{display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:.92rem;margin:6px 0}
 .gjRow input[type=date]{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:7px 9px}
+.gjRow select{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px;cursor:pointer}
+#sxBox{background:var(--soft,rgba(127,127,127,.06));border-radius:10px;padding:4px 10px 8px;margin:4px 0 6px}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
 .chip{display:inline-flex;gap:6px;align-items:center;background:var(--accent-soft);color:var(--fg);border-radius:99px;padding:3px 6px 3px 12px;font-size:.88rem}
 .chip button{border:0;background:none;color:var(--muted);font-size:1rem;padding:0 4px;cursor:pointer}
@@ -165,10 +167,10 @@ pre.log{margin:0;max-height:260px;overflow:auto;background:var(--code);border-ra
     <h2><span class="step">4</span>만들기</h2>
     <div class="row" style="margin-bottom:12px">
       <label class="f">연도 (비우면 자동)
-        <input id="year" type="number" min="2020" max="2100" placeholder="자동" style="width:110px">
+        <input id="year" type="text" inputmode="numeric" list="yearList" maxlength="4" placeholder="자동" autocomplete="off" style="width:110px"><datalist id="yearList"><option value="2024"><option value="2025"><option value="2026"><option value="2027"><option value="2028"><option value="2029"><option value="2030"><option value="2031"><option value="2032"><option value="2033"><option value="2034"><option value="2035"></datalist>
       </label>
       <label class="f" id="monthBox" hidden>만들 달 (비우면 마지막 달)
-        <input id="month" type="number" min="1" max="12" placeholder="자동" style="width:110px">
+        <input id="month" type="text" inputmode="numeric" list="monthList" maxlength="2" placeholder="자동" autocomplete="off" style="width:110px"><datalist id="monthList"><option value="1"><option value="2"><option value="3"><option value="4"><option value="5"><option value="6"><option value="7"><option value="8"><option value="9"><option value="10"><option value="11"><option value="12"></datalist>
       </label>
     </div>
       <div class="gjCard" id="sealCard" hidden style="margin:0 0 12px">
@@ -283,7 +285,19 @@ pre.log{margin:0;max-height:260px;overflow:auto;background:var(--code);border-ra
         <div class="gjCard">
           <h3>운전원 · 동승자</h3>
           <div class="gjRow">운전원 <b>&nbsp;그날 송영을 결제한 선생님</b> <span class="sub">(자동)</span></div>
-          <div class="gjRow">동승자 (센터장) <input type="text" data-sk="송영_동승자" data-def="박윤정" style="width:120px"></div>
+          <div class="gjRow">동승자 (센터장)
+            <select id="sdSel" style="width:130px"><option>박윤정</option><option>황경진</option><option>황명호</option><option>박진우</option><option value="__직접">직접입력…</option></select>
+            <input type="text" id="sdTxt" placeholder="이름 입력" style="width:110px" hidden>
+            <button class="ghost" type="button" id="sxToggle" style="margin-left:auto">+ 휴가 예외 추가</button></div>
+          <div id="sxBox" hidden>
+            <div class="gjRow sxRow">예외 <input type="date" id="sxA"> ~ <input type="date" id="sxB"> → 동승자
+              <select id="sxSel" style="width:120px"><option>황경진</option><option>황명호</option><option>박진우</option><option>박윤정</option><option value="__직접">직접입력…</option></select>
+              <input type="text" id="sxTxt" placeholder="이름 입력" style="width:100px" hidden>
+              <button class="ghost" type="button" id="sxAdd">넣기</button></div>
+            <p class="hint" style="margin:4px 0 0">적용 안내: 위 기간을 뺀 나머지 날짜는 기본 동승자로 들어가요.</p>
+          </div>
+          <div class="chips" id="sxList"></div>
+          <p class="hint" id="sdWarn" style="margin:6px 0 0">⚠ 그날 운전원(송영 결제한 선생님)과 동승자가 같은 사람이면, 그날 결제한 다른 선생님이 동승자로 자동으로 들어가고 점검표에 알려 줘요.</p>
         </div>
         <div class="gjCard">
           <h3>그룹 · 단가 <span class="sub">(단가는 해마다, 그룹은 달마다 바뀔 수 있어요)</span></h3>
@@ -301,8 +315,8 @@ pre.log{margin:0;max-height:260px;overflow:auto;background:var(--code);border-ra
         </div>
         <div class="gjCard">
           <h3>등원 · 하원</h3>
-          <p class="hint" style="margin:0 0 6px">비워 두면 결제 시각으로 정해요: 그날 활동 시작 전 송영 결제는 <b>등원</b>, 그 뒤는 <b>하원</b> (소급결제는 하원). 늘 같은 아이는 여기서 고정하세요.</p>
-          <div class="gjRow"><input type="text" id="sbName" placeholder="이름" style="width:100px">
+          <p class="hint" style="margin:0 0 6px">비워 두면 결제 시각으로 정해요: 일반결제 시작 전 송영 결제는 <b>등원</b>, 끝난 뒤는 <b>하원</b>. 소급결제는 결제표를 보고 정해요.<br>헷갈리는 날은 여기서 직접 정하세요 (날짜를 비우면 그 달 내내). 바우처 엑셀에 <b>'등하원'</b> 칸을 만들어 등원/하원을 적어 올려도 그대로 따라요.</p>
+          <div class="gjRow"><input type="text" id="sbName" placeholder="이름" style="width:100px"><input type="date" id="sbDate" title="비우면 그 달 내내">
             <div class="seg" id="sbSeg"><button type="button" data-v="등원" aria-pressed="true">등원</button><button type="button" data-v="하원" aria-pressed="false">하원</button></div>
             <button class="ghost" type="button" id="sbAdd">넣기</button></div>
           <div class="chips" id="sbList"></div>
@@ -663,7 +677,7 @@ async function runEngine(){
     else cfgText+="\n사업_고르기 = '"+(state.service==='day'?'주간':'방과후')+"'\n";
     FS.writeFile('/work/_ocr.json',JSON.stringify(ocr)); var mv=$('month').value; if(mv) cfgText+='\n처리할_월 = '+parseInt(mv,10)+'\n'; }
   FS.writeFile('/work/지점설정.txt',cfgText);
-  py.globals.set('_year',$('year').value||'');
+  py.globals.set('_year',(($('year').value||'').match(/\d{4}/)||[''])[0]);
   var _sv=(branchObj().services||[]).find(function(s){return s.id===state.service})||{};
   py.globals.set('_eng',gj?'gwangjin.py':(((state.service==='day'||state.service==='severe')&&!_sv.base)?'make_records_day.py':'make_records.py'));
   var json=py.runPython("run_engine(_year, '', _eng)");
@@ -827,7 +841,7 @@ function cfgSet(k,raw,why){
   if(cfgLineRe(k).test(v)) v=v.replace(cfgLineRe(k),line);
   else { if(v&&!/\n$/.test(v))v+='\n'; v+='\n# ▼ '+(why||k)+'\n'+line+'\n'; }
   ta.value=v; store('cfg-'+state.branch+'-'+state.service,v); $('cfgState').textContent='고친 설정이 저장됐어요';
-  if(typeof drawCatalog==='function')drawCatalog(); drawGJ();
+  if(typeof drawCatalog==='function')drawCatalog(); drawGJ(); try{ if(typeof drawSong==='function'&&$('songSet'))drawSong(); }catch(e){}
 }
 function pyParse(raw){ if(raw==null)return null; try{ return JSON.parse(raw.replace(/\bTrue\b/g,'true').replace(/\bFalse\b/g,'false').replace(/\bNone\b/g,'null').replace(/'/g,'"')) }catch(e){ return undefined } }
 function pyStr(v){ if(v===true)return 'True'; if(v===false)return 'False'; if(typeof v==='number')return String(v);
@@ -932,7 +946,7 @@ $('nmAdd').addEventListener('click',function(){var n=v_('nmName');if(!n){alert('
 
 /* ===== 송영 설정판 ===== */
 var SGDEF={'방과후':{'2인그룹':17270,'3인그룹':15540,'4인그룹':13820},'주간':{'1인집중':25910,'2인그룹':17270,'3인그룹':13820}}, sgSvcV='방과후';
-var SGWHY={'송영_그룹단가':'송영 비용 계산에 쓰는 그룹단가 (1시간)','송영_동승자':'차량운행일지 동승자 (센터장)','송영_아이그룹':'아이마다 그룹 직접 정하기','송영_차량번호':'차량운행일지 차량번호','송영_차종':'차량운행일지 차종','송영_운전원':'늘 운전하는 선생님 (결제한 선생님은 동승자)','송영_운전하는_선생님':'이 선생님이 결제한 날은 그 선생님이 운전원',
+var SGWHY={'송영_동승자_예외':'휴가 등으로 그 기간만 동승자 바꾸기','송영_그룹단가':'송영 비용 계산에 쓰는 그룹단가 (1시간)','송영_동승자':'차량운행일지 동승자 (센터장)','송영_아이그룹':'아이마다 그룹 직접 정하기','송영_차량번호':'차량운행일지 차량번호','송영_차종':'차량운행일지 차종','송영_운전원':'늘 운전하는 선생님 (결제한 선생님은 동승자)','송영_운전하는_선생님':'이 선생님이 결제한 날은 그 선생님이 운전원',
   '송영_대신_동승자':'늘 운전하는 선생님이 직접 결제한 날의 동승자','송영_주소':'아이별 송영 주소','송영_방향':'아이마다 등원/하원 고정','송영_탑승인원_뒤':'탑승인원 칸 이름 뒤 글','송영_기관이름':'장소 칸 기관 이름','송영_급여유형':'제공현황 급여유형 칸 글','송영_비용':"비용 칸: '시간x단가' 또는 '결제금액'"};
 function drawSong(){
   Array.prototype.forEach.call($('songSet').querySelectorAll('[data-sk]'),function(inp){ if(document.activeElement!==inp) inp.value=gjVal(inp.getAttribute('data-sk'),inp.getAttribute('data-def')) });
@@ -945,6 +959,11 @@ function drawSong(){
   var sel=$('skGrp'), keep=sel.value; sel.innerHTML=''; Object.keys(allG).forEach(function(k){var o=document.createElement('option');o.value=k;o.textContent=k;sel.appendChild(o)}); if(keep)sel.value=keep;
   var sg2=gjVal('송영_아이그룹',{}), k2=Object.keys(sg2); chipList($('skList'),k2,function(k){return k+' : '+sg2[k]},function(i){delete sg2[k2[i]];cfgSet('송영_아이그룹',pyStr(sg2),SGWHY['송영_아이그룹'])});
   stampDraw('담당','stA'); stampDraw('시설장','stB');
+  var sd=gjVal('송영_동승자','박윤정'), opts=Array.prototype.map.call($('sdSel').options,function(o){return o.value});
+  if(document.activeElement!==$('sdTxt')){ if(opts.indexOf(sd)>=0&&sd!=='__직접'){$('sdSel').value=sd;$('sdTxt').hidden=true}else{$('sdSel').value='__직접';$('sdTxt').hidden=false;$('sdTxt').value=sd} }
+  var sx=gjVal('송영_동승자_예외',[]); if(!Array.isArray(sx))sx=[];
+  chipList($('sxList'),sx,function(e){return '휴가 예외 '+String(e['시작']).slice(5).replace('-','/')+(e['끝']&&e['끝']!==e['시작']?' ~ '+String(e['끝']).slice(5).replace('-','/'):'')+' → '+e['동승자']+(e['동승자']===sd?' ⚠ 기본 동승자와 같아요':'')},function(i){sx.splice(i,1);cfgSet('송영_동승자_예외',pyStr(sx),SGWHY['송영_동승자_예외'])});
+  if(sx.length)$('sxBox').hidden=false; $('sxToggle').textContent=$('sxBox').hidden?'+ 휴가 예외 추가':'− 닫기';
   $('sePrev').textContent='→ 예: 홍길동'+gjVal('송영_탑승인원_뒤',' 외 2명');
   var sv=gjVal('사업_고르기','방과후'); if(sv!=='주간')sv='방과후'; Array.prototype.forEach.call($('sbSvc').querySelectorAll('button'),function(b){b.setAttribute('aria-pressed',b.getAttribute('data-v')===sv?'true':'false')});
   var sc=gjVal('송영_비용','시간x단가'); Array.prototype.forEach.call($('scSeg').querySelectorAll('button'),function(b){b.setAttribute('aria-pressed',b.getAttribute('data-v')===sc?'true':'false')});
@@ -955,7 +974,16 @@ Array.prototype.forEach.call(document.querySelectorAll('#songSet [data-sk]'),fun
 $('rsAdd').addEventListener('click',function(){var a=($('rsName').value||'').trim(),b=($('rsWhy').value||'').trim();if(!a||!b)return;var o=gjVal('축소사유_아이별',{});o[a]=b;cfgSet('축소사유_아이별',pyStr(o),GJWHY['축소사유_아이별']);$('rsName').value='';$('rsWhy').value='';drawGJ()});
 $('saAdd').addEventListener('click',function(){var a=($('saName').value||'').trim(),b=($('saAddr').value||'').trim();if(!a||!b)return;var o=gjVal('송영_주소',{});o[a]=b;cfgSet('송영_주소',pyStr(o),SGWHY['송영_주소']);$('saName').value='';$('saAddr').value='';drawSong()});
 var sbDir='등원'; segInit('sbSeg',function(v){sbDir=v});
-$('sbAdd').addEventListener('click',function(){var a=($('sbName').value||'').trim();if(!a)return;var o=gjVal('송영_방향',{});o[a]=sbDir;cfgSet('송영_방향',pyStr(o),SGWHY['송영_방향']);$('sbName').value='';drawSong()});
+$('sdSel').addEventListener('change',function(){ if(this.value==='__직접'){$('sdTxt').hidden=false;$('sdTxt').focus();return} $('sdTxt').hidden=true; cfgSet('송영_동승자',pyStr(this.value),SGWHY['송영_동승자']); });
+$('sdTxt').addEventListener('change',function(){var v=(this.value||'').trim(); if(v)cfgSet('송영_동승자',pyStr(v),SGWHY['송영_동승자']);});
+$('sxSel').addEventListener('change',function(){$('sxTxt').hidden=this.value!=='__직접'; if(!$('sxTxt').hidden)$('sxTxt').focus()});
+$('sxToggle').addEventListener('click',function(){$('sxBox').hidden=!$('sxBox').hidden; this.textContent=$('sxBox').hidden?'+ 휴가 예외 추가':'− 닫기'});
+$('sxAdd').addEventListener('click',function(){var a=$('sxA').value,b=$('sxB').value||a,who=$('sxSel').value==='__직접'?($('sxTxt').value||'').trim():$('sxSel').value;
+  if(!a||!who){alert('예외 날짜와 동승자를 넣어 주세요');return} if(b<a){var t=a;a=b;b=t}
+  if(who===gjVal('송영_동승자','박윤정')){ if(!confirm(who+' 선생님은 이미 기본 동승자예요. 그래도 넣을까요?'))return }
+  var sx=gjVal('송영_동승자_예외',[]); if(!Array.isArray(sx))sx=[]; sx.push({'시작':a,'끝':b,'동승자':who}); sx.sort(function(x,y){return x['시작']<y['시작']?-1:1});
+  cfgSet('송영_동승자_예외',pyStr(sx),SGWHY['송영_동승자_예외']); $('sxA').value='';$('sxB').value='';$('sxTxt').value='';});
+$('sbAdd').addEventListener('click',function(){var a=($('sbName').value||'').trim();if(!a)return;var dt=$('sbDate').value; if(dt){var q=dt.split('-');a=a+' '+(+q[1])+'/'+(+q[2])} $('sbDate').value='';var o=gjVal('송영_방향',{});o[a]=sbDir;cfgSet('송영_방향',pyStr(o),SGWHY['송영_방향']);$('sbName').value='';drawSong()});
 function sgSave(){cfgSet('송영_급여유형',pyStr({'방과후':($('sgA').value||'').trim(),'주간':($('sgD').value||'').trim()}),SGWHY['송영_급여유형']);drawSong()}
 segInit('sgSvc',function(v){sgSvcV=v;drawSong()});
 segInit('sbSvc',function(v){cfgSet('사업_고르기',pyStr(v),'송영 서류: 바우처에서 이 사업유형 결제만 써요');drawSong()});
