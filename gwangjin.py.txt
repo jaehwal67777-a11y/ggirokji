@@ -774,6 +774,8 @@ def classify_store_type(t):
         return "다이소"
     if any(k in s for k in ('gs25', '지에스25', '세븐일레븐', '7-eleven', '이마트24', 'emart24', '미니스톱', '씨유', 'bgf리테일', '코리아세븐', '편의점')) or re.search(r'(?<![a-z])cu(?![a-z])', s):
         return "편의점"
+    if any(k in s for k in ('스타벅스', 'starbucks', '투썸', '이디야', '메가커피', '메가mgc', '컴포즈커피', '빽다방', '폴바셋', '할리스', '커피빈', '파스쿠찌', '공차', '카페', 'cafe', '커피')):
+        return "카페"
     if any(k in s for k in ('이마트', '홈플러스', '롯데마트', '하나로마트', '하나로클럽', '농협하나로', '농협마트', '노브랜드', '트레이더스', '코스트코', '식자재', 'gs더프레시', '롯데슈퍼', '슈퍼마켓')):
         return "마트"
     # ★ 고침: '스마트팜'·'스마트폰'·'슈퍼배드'처럼 단어 일부인 경우는 마트가 아님
@@ -1811,6 +1813,8 @@ def assign_receipts_by_participants_and_staff(vdf, kw, y, m, rows, h_sched_after
                     st_ov[(d, hr, st)] = ext_main[0]['program_name']
             continue
 
+        if store_recs and len(store_recs) == len(other_recs) and is_true_ext_outing(s_act):
+            continue          # 나들이 중에 들른 가게(편의점·카페)는 그 나들이 활동 그대로 둬요
         if len(other_recs) == 1:
             for st in staffs:
                 st_ov[(d, hr, st)] = other_recs[0]['program_name']
@@ -2150,7 +2154,7 @@ def is_fixed_prog(lbl):
     fixed_kws = ('특별활동', '송영', '안전교육', '(협)', '(협력)', '협력', '볼링', '외부강사', '전문강사', '강사', '동물매개', '개인맞춤', '피아노', '난타', '합창', '음악감각', '자율활동')
     if any(k in lbl for k in fixed_kws):
         return True
-    if any(lbl == f"지역사회탐방-{s}" for s in ('마트', '다이소', '편의점', '어린이대공원')):
+    if any(lbl == f"지역사회탐방-{s}" for s in ('마트', '다이소', '편의점', '카페', '어린이대공원')):
         return True
     return False
 
@@ -3705,7 +3709,7 @@ def 기록지_만들기(vrows, is_j, yr, m, files, items, 점검):
                          'plan_date_obj': last_wkday(yr - 1 if m == 1 else yr, 12 if m == 1 else m - 1), 'rec_date_obj': last_wkday(yr, m),
                          'act_hours': sum(r['hours'] for r in c_recs), 'req_txt': pool[ci % len(pool)] if pool else ""})
     if 그룹_겹침_배치 and not is_j and h_sched_a:
-        _그룹_겹침_배치(children, h_sched_a, wk_rng_a, 점검)
+        _그룹_겹침_배치(children, h_sched_a, wk_rng_a, 점검, 고정=(child_ov, st_ov))
     for ch in children:              # 송영 시간이 활동 시간과 겹치면 송영을 활동 앞이나 뒤로 옮겨요
         for rec in ch['records']:
             if rec['acts']:
@@ -3730,16 +3734,28 @@ def 기록지_만들기(vrows, is_j, yr, m, files, items, 점검):
     return children, base_svc, base_hrs, kw, active_hr_kids
 
 
-def _그룹_겹침_배치(children, hs, wr, 점검):
+def _그룹_겹침_배치(children, hs, wr, 점검, 고정=None):
     """방과후 평일: 그날 시간표의 '메인 프로그램'(1부·2부 순서는 상관없이)을 같은 날 같은 선생님 그룹이
        가장 많이 같이 있는 시간에 먼저 넣고, 그 뒤 시간은 시간표의 일상생활·개인별 활동(없으면 자율활동),
        메인 앞 시간은 자율활동. 송영·안전교육·특별활동·영수증 활동 같은 정해진 칸은 그대로 둬요."""
     보조글 = re.compile(r'일상생활|개인별|맞춤활동|자율|하원|귀가|등원|자유학습|자유활동')
+    아이고정, 쌤고정 = 고정 or ({}, {})
     묶음 = {}
+    이름표 = {}
     for ch in children:
         for rec in ch['records']:
             if rec['acts'] and rec.get('dow') != '토':
                 묶음.setdefault((rec['day'], rec.get('staff')), []).append(rec)
+                이름표[id(rec)] = ch['name']
+
+    def 영수증칸(rec, t, l):
+        # 영수증(또는 특별활동) 때문에 이 시간에 정해진 활동이면 그대로 둬요
+        h = t // 60
+        for key in ((rec['day'], h, 이름표.get(id(rec))), (rec['day'], h, rec.get('staff'))):
+            v = 아이고정.get(key) if key[2] == 이름표.get(id(rec)) else 쌤고정.get(key)
+            if v and norm_weekday_act(v, rec['day']).split('-')[-1][:4] in l:
+                return True
+        return False
     바꾼 = 0
     for (d, st), recs in 묶음.items():
         dow = recs[0].get('dow')
@@ -3774,13 +3790,30 @@ def _그룹_겹침_배치(children, hs, wr, 점검):
             return l in 시간표글 or l.startswith('자율활동') or l in FILLERS
 
         칸모음 = []
+        고정글 = set()
         for rec in recs:
             segs = _칸들(rec['acts'])
             if segs is None:
                 칸모음 = None
                 break
-            칸모음.append(segs)
+            나눔 = []                                     # 30분씩 나눠서 영수증 칸은 '고정'으로 표시
+            for a, b, l in segs:
+                t = a
+                while t < b:
+                    t2 = min(b, (t // 30 + 1) * 30)
+                    if 움직여도(l) and 영수증칸(rec, t, l):
+                        나눔.append([t, t2, '\x00' + l]); 고정글.add(l)
+                    else:
+                        나눔.append([t, t2, l])
+                    t = t2
+            칸모음.append(나눔)
         if not 칸모음:
+            continue
+        메인 = [x for x in 메인 if x[0] not in 고정글]
+        if not 메인:
+            for rec, segs in zip(recs, 칸모음):
+                for sg in segs:
+                    sg[2] = sg[2].lstrip('\x00')
             continue
         cnt = {}
         for segs in 칸모음:
@@ -3813,6 +3846,8 @@ def _그룹_겹침_배치(children, hs, wr, 점검):
         for rec, segs in zip(recs, 칸모음):
             new = []
             for a, b, l in segs:
+                if l.startswith('\x00'):
+                    new.append([a, b, l[1:]]); continue
                 if not 움직여도(l):
                     new.append([a, b, l]); continue
                 t = a
@@ -4150,8 +4185,11 @@ def 확인서_채우기(items, children, active_hr_kids, m, 점검):
        ① 적힌 프로그램명 ② 가게 이름과 그날 활동 이름(볼링장 ↔ 볼링장(협), 예술정원1999 …) ③ 온라인은 산 물건과 다음 활동(멸치 → 멸치볶음)
        ④ 그래도 없으면 영수증 시각의 기록지 활동"""
     by_day = {}
+    토요일들 = set()
     for cd in children:
         for rec in cd['records']:
+            if rec.get('dow') == '토' and rec['acts']:
+                토요일들.add(rec['day'])
             for a in rec['acts']:
                 mm = re.match(r'(\d{1,2}:\d{2})~(\d{1,2}:\d{2})\s+(.*)', a)
                 if mm and '송영' not in mm.group(3):
@@ -4208,6 +4246,17 @@ def 확인서_채우기(items, children, active_hr_kids, m, 점검):
             it['상태'] = it['상태'] or '공통/비프로그램'
             continue
         t = _분(it['시간'])
+        if d in 토요일들 and not 온라인:
+            # 토요일은 하루 종일 한 활동이라, 그날 산 것(편의점·식당 등)도 기록지의 토요일 활동 이름으로 맞춰요
+            from collections import Counter
+            그날 = Counter(s_[2] for s_ in by_day.get(d, []))
+            if 그날:
+                이름 = 그날.most_common(1)[0][0]
+                it['확인서활동'] = 이름
+                if not it['참여자']:
+                    it['참여자'] = ', '.join(사람들(d, 이름))
+                it['상태'] = it['상태'] or '정상매칭(토요일 활동)'
+                continue
         뒤날 = [dd for dd in range(d, d + 15)] if d else []
         찾은 = (None, None)
         if d:
@@ -4257,7 +4306,12 @@ def 확인서_채우기(items, children, active_hr_kids, m, 점검):
                     break
         else:
             cand = segs
-        if cand and 활동:
+        나들이 = [s_ for s_ in cand if is_true_ext_outing(s_[2])]
+        if cand and 활동 and 나들이 and classify_store_type(f"{it['프로그램']} {it['가게']}"):
+            이름 = 나들이[0][2]                                   # 나들이 중에 들른 가게 → 그 나들이 활동
+            사람 = sorted({s[3] for s in cand if s[2] == 이름})
+            상태 = '정상매칭(나들이 중 가게)'
+        elif cand and 활동:
             사람 = sorted({s[3] for s in cand}); 이름 = 활동
             상태 = '확인필요(그 시간 기록지 활동과 영수증 가게가 달라요)'
         elif cand:
