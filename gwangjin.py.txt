@@ -3967,6 +3967,7 @@ def _그룹_겹침_배치(children, hs, wr, 점검, 고정=None):
        가장 많이 같이 있는 시간에 먼저 넣고, 그 뒤 시간은 시간표의 일상생활·개인별 활동(없으면 자율활동),
        메인 앞 시간은 자율활동. 송영·안전교육·특별활동·영수증 활동 같은 정해진 칸은 그대로 둬요."""
     보조글 = re.compile(r'일상생활|개인별|맞춤활동|자율|하원|귀가|등원|자유학습|자유활동')
+    고정글말 = re.compile(r'강사|난타|특별활동|동물')
     아이고정, 쌤고정 = 고정 or ({}, {})
     묶음 = {}
     이름표 = {}
@@ -4001,8 +4002,8 @@ def _그룹_겹침_배치(children, hs, wr, 점검, 고정=None):
                 줄.append([l, 1])
         메인 = []
         for l, n in 줄:
-            if 보조글.search(l):
-                continue
+            if 보조글.search(l) or 고정글말.search(l):
+                continue          # 난타·외부강사·특별활동(동물 등)은 시간표 시간 그대로 (움직이지 않아요)
             hit = next((x for x in 메인 if x[0] == l), None)
             if hit:
                 hit[1] += n
@@ -4015,6 +4016,8 @@ def _그룹_겹침_배치(children, hs, wr, 점검, 고정=None):
         자율 = 자율이름(d, seed)
 
         def 움직여도(l):
+            if 고정글말.search(l):
+                return False
             return l in 시간표글 or l.startswith('자율활동') or l in FILLERS
 
         칸모음 = []
