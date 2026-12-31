@@ -3164,6 +3164,47 @@ _큰합계말 = r'결\s*제\s*금\s*액|결\s*제\s*액|총\s*합\s*계|총\s*�
 _번호말 = r'카\s*드\s*번|번\s*호|승\s*인\s*번|No|NO|사업자|전화|TEL|Tel|일련|가맹점\s*번|CAT|TID'
 
 
+def _쿠팡금액(줄들):
+    """쿠팡 거래명세표: 맨 아래 '실제 총 결제 금액'. 못 읽으면 총 거래액 − 할인금액 + 배송비, 그래도 없으면 표 맨 아래 금액"""
+    def 값(줄):
+        줄 = re.sub(r'(?<=\d)\.(?=\d{3}(?!\d))', ',', 줄)          # 62.140 → 62,140
+        vs = []
+        for mm in re.finditer(r'(?<![\d])(\d{1,3}(?:\s?,\s?\d{3})+|\d{4,7})(?![\d])', 줄):
+            v = int(re.sub(r'[\s,]', '', mm.group(1)))
+            if len(re.sub(r'\D', '', mm.group(1))) == 7 and v > 1000000:
+                v //= 10                                           # (1909900 → 190990: 뒤에 붙은 글자)
+            if 100 <= v <= 3000000:
+                vs.append(v)
+        return vs
+    실제 = 총 = 할인 = 배송 = None
+    for 줄 in 줄들:
+        vs = 값(줄)
+        if re.search(r'실\s*제|결\s*제\s*금', 줄) and vs:
+            실제 = vs[-1]
+        elif re.search(r'총\s*거\s*[래레]', 줄) and vs:
+            총 = vs[-1]
+        elif re.search(r'[할학]\s*인', 줄):
+            할인 = vs[-1] if vs else 0
+        elif re.search(r'배\s*송', 줄):
+            배송 = vs[-1] if vs else 0
+    계산 = (총 - (할인 or 0) + (배송 or 0)) if 총 else None
+    if 실제 and (계산 is None or 실제 == 계산 or 실제 <= (총 or 실제) + (배송 or 0)):
+        return 실제
+    if 실제:
+        return 실제
+    k = max((i for i, 줄 in enumerate(줄들) if re.search(r'[할학]\s*인', 줄)), default=None)
+    if k is not None:                       # '실제 결제 금액' 글자를 못 읽었으면 할인금액 줄 아래의 금액
+        아래 = [int(re.sub(r'\D', '', x)) for 줄 in 줄들[k + 1:k + 6]
+              for x in re.findall(r'(?<![\d])\d{1,3}(?:\s?[,.]\s?\d{3})+(?![\d])', 줄)]
+        아래 = [v for v in 아래 if v >= 1000]
+        if 아래:
+            return 아래[0]
+    if 계산:
+        return 계산
+    아래 = [v for 줄 in 줄들[-15:] for v in 값(줄)]
+    return 아래[-1] if 아래 else None
+
+
 def _사진_정보(path, ocr, yr, m):
     """영수증 사진 글자에서 날짜·시간·금액·가게를 뽑아요. 금액은 '합계' 줄과 '공급가+부가세'로 맞춰 봐요"""
     fn = os.path.basename(path)
@@ -3177,7 +3218,10 @@ def _사진_정보(path, ocr, yr, m):
         for mm in re.finditer(r'(?<!\d)(20\d{2}|\d{2})\s*[-/.년~]\s*(1[0-2]|0?[1-9])\s*[-/.월~]\s*(3[01]|[12]\d|0?[1-9])(?!\d)', 줄):
             y = int(mm.group(1)); y = y + 2000 if y < 100 else y
             if abs(y - yr) > 1:
-                continue          # 2006 처럼 잘못 읽은 해는 버려요
+                if 2000 <= y <= 2099 and int(mm.group(2)) == m and abs(y - yr) <= 9:
+                    y = yr        # 2028-11-07 처럼 해 숫자 하나만 잘못 읽고 달이 맞으면 올해로
+                else:
+                    continue      # 2006 처럼 잘못 읽은 해는 버려요
             try:
                 d = datetime.date(y, int(mm.group(2)), int(mm.group(3)))
             except Exception:
@@ -3185,7 +3229,7 @@ def _사진_정보(path, ocr, yr, m):
             tm = re.search(r'(?<!\d)([01]?\d|2[0-3])\s*[:：]\s*([0-5]\d)', 줄[mm.end():])
             가중 = -1 if re.search(r'입\s*차', 줄) else (3 if re.search(r'거\s*래|승\s*인|일\s*시|발\s*행|날\s*짜|출\s*차', 줄) else 1)
             후보.append((가중 + (2 if (d.year == yr and d.month == m) else 0), d, f'{int(tm.group(1)):02d}:{tm.group(2)}' if tm else ''))
-        for mm in re.finditer(r'(?<!\d)(20\d{2})[\s|:\'’]+(1[0-2]|0?[1-9])[\s|:\'’ㅣ]+(3[01]|[12]\d|0?[1-9])(?![\d,.])', 줄):
+        for mm in re.finditer(r'(?<!\d)(20\d{2})[\s|:\'’!,(\[]+(1[0-2]|0?[1-9])[\s|:\'’ㅣ,.!]+(3[01]|[12]\d|0?[1-9])(?![\d,.])', re.sub(r'(?<=\d\s)[tlI|!](?=\d)|(?<=\d)[tlI](?=\d)', '1', 줄)):
             try:
                 d = datetime.date(int(mm.group(1)), int(mm.group(2)), int(mm.group(3)))
                 if abs(d.year - yr) <= 1:
@@ -3199,19 +3243,55 @@ def _사진_정보(path, ocr, yr, m):
                     후보.append((1, d, f'{mm.group(4)}:{mm.group(5)}' if mm.group(4) else ''))
             except Exception:
                 pass
+    if 후보 and not any(c[1].month == m for c in 후보):
+        # 11월을 '1 |' 로 읽은 것처럼 달 숫자 하나가 빠진 경우: 처리하는 달로 고쳐요
+        고침 = []
+        for c in 후보:
+            if c[1].month != m and str(c[1].month) in str(m) and c[1].year == yr:
+                try:
+                    고침.append((c[0], c[1].replace(month=m), c[2]))
+                except ValueError:
+                    pass
+        후보 = 고침 or 후보
     if 후보:
         후보.sort(key=lambda x: (-x[0], 0 if x[2] else 1))
         info['날짜'] = 후보[0][1].isoformat()
-        info['시간'] = next((c[2] for c in 후보 if c[1] == 후보[0][1] and c[2]), '')
+        시각들 = [c[2] for c in 후보 if c[1] == 후보[0][1] and c[2]]
+        info['시간'] = next((t_ for t_ in 시각들 if 6 <= int(t_[:2]) <= 22), 시각들[0] if 시각들 else '')   # 새벽 시각은 잘못 읽은 것일 때가 많아요
     # 금액: 합계 줄 + 공급가/부가세 맞춤
     점수 = {}
+    # '원' 글자를 '2!', '2]', '?', 'H' 로 잘못 읽은 것 → 원 (예: 84,0002! → 84,000원)
+    줄들 = [re.sub(r'(\d{1,3}(?:\s?[,.]\s?\d{3})+)\s?(?:2[!\]\)|1l]?|[?H])(?=\s|$)', r'\1원', x) for x in 줄들]
+    쉼표금액 = {}
+    for 줄 in 줄들:
+        if re.search(r'[상싱삼]\s*호|상\s*품\s*명|가\s*맹\s*점\s*명|매\s*장\s*명|주\s*소', 줄):
+            continue
+        for mm in re.finditer(r'(?<![\d])(\d{1,3}(?:\s?,\s?\d{3})+|\d{1,3}(?:\.\d{3})+(?=\s?원))', 줄):
+            v = int(re.sub(r'[\s,.]', '', mm.group(1)))
+            if 100 <= v <= 5000000:
+                쉼표금액[v] = 쉼표금액.get(v, 0) + 1
+    큰값 = max(쉼표금액) if 쉼표금액 else 0
+    for v, n in 쉼표금액.items():
+        if n >= 2 and v >= 큰값 * 0.5:
+            점수[v] = 점수.get(v, 0) + min(3, n - 1)       # 같은 금액이 여러 번 (단가·합계·카드 결제) 나오면 그 금액
     for 줄 in 줄들:
         if re.search(_번호말, 줄) and not re.search(_합계말, 줄):
             continue
+        if re.search(r'[상싱삼]\s*호\s*[:：]|상\s*품\s*명|가\s*맹\s*점\s*명|매\s*장\s*명|주\s*소\s*[:：]', 줄):
+            continue          # 가게 이름·상품명 속 숫자(예술정원1999 의 1999)는 금액이 아니에요
         줄 = re.sub(r'20\d{2}[-/.]\s?\d{1,2}[-/.]\s?\d{1,2}|\d{1,2}:\d{2}(:\d{2})?|\d{3,4}-\d{2,4}-\d{4,5}|\d{4}-\d{4}', ' ', 줄)
+        줄 = re.sub(r'(?<=[가-힣A-Za-z])\s?\d{3,4}(?![\d,.원])', ' ', 줄)    # 글자에 붙은 쉼표 없는 숫자(이름의 일부)
+        if re.search(_합계말 + '|' + _큰합계말, 줄):
+            줄 = re.sub(r'(?<=\d)\s?/\s?(?=\d)', '', 줄)          # 1/7,000 → 17,000 (1을 / 로 읽은 것)
         vs = _금액들(줄)
         if not vs:
             continue
+        if re.match(r'\s*출\s*금\s', 줄) and not re.search(r'잔\s*액', 줄):
+            for v in vs[:1]:
+                점수[v] = 점수.get(v, 0) + 6            # 통장 거래 내역의 '출금 10,000'
+        if re.search(r'카\s*드', 줄) and re.search(r'원', 줄) and not re.search(r'카\s*드\s*번', 줄):
+            for v in vs[-1:]:
+                점수[v] = 점수.get(v, 0) + 3            # '3,600원(카드)' 처럼 카드로 낸 금액
         부가줄 = re.search(r'부\s*가|(?<![가-힣])가\s*세|공\s*급\s*가|과\s*세\s*(물\s*품|매\s*출|합\s*계)|면\s*세|봉\s*사\s*료', 줄)
         if re.search(r'실\s*제\s*[총종중]|[총종중]\s*결\s*제\s*금', 줄):
             for v in vs[-1:]:
@@ -3230,14 +3310,14 @@ def _사진_정보(path, ocr, yr, m):
         if re.search(r'실\s*제\s*[총종중]', 줄) and not _금액들(줄):
             for v in _금액들(줄들[k_ + 1])[:1]:
                 점수[v] = 점수.get(v, 0) + 8
-        elif re.search(_큰합계말, 줄) and not _금액들(줄) and not re.search(r'부\s*가|공\s*급', 줄):
+        elif re.search(_큰합계말, 줄) and not _금액들(줄) and not re.search(r'부\s*가|공\s*급|정\s*보|안\s*내', 줄):
             for v in _금액들(줄들[k_ + 1])[-1:]:          # '결제금액' 글자 다음 줄에 금액만 있는 영수증
                 점수[v] = 점수.get(v, 0) + 5
     공급, 부가 = [], []
     for 줄 in 줄들:
         mm = re.search(r'부\s*가|(?<![가-힣])가\s*세', 줄)
         앞, 뒤 = (줄[:mm.start()], 줄[mm.start():]) if mm else (줄, '')
-        if re.search(r'공\s*급|거\s*래\s*금|과\s*세\s*(매\s*출|합\s*계)|금\s*[액맥]\s*[:：]', 앞):
+        if re.search(r'공\s*급|거\s*래\s*금|과\s*세\s*(매\s*출|합\s*계|금\s*액)|금\s*[액맥]\s*[:：]', 앞):
             공급 += _금액들(앞)
         if 뒤:
             부가 += _금액들(뒤)
@@ -3245,14 +3325,18 @@ def _사진_정보(path, ocr, yr, m):
         for b in 부가:
             if abs(a / 10 - b) <= 2 and a + b >= 100:
                 점수[a + b] = 점수.get(a + b, 0) + 5
+    if re.search(r'coupang|쿠[팡랑장]|거[래레]\s*명[세새]', 글, re.I):
+        쿠 = _쿠팡금액(줄들)
+        if 쿠:
+            점수[쿠] = 점수.get(쿠, 0) + 20
     if 점수:
         best = sorted(점수.items(), key=lambda x: (-x[1], -x[0]))[0]
         info['금액'] = best[0]
         info['금액확실'] = best[1] >= 5
     # 가게
     for 줄 in 줄들:
-        mm = re.search(r'(?:상\s*호|가\s*맹\s*점\s*명?|사\s*업\s*장\s*명|주\s*차\s*장\s*명|매\s*장\s*명)\s*[:：]?\s*(.+)', 줄)
-        if mm and re.search(r'[가-힣]{2,}', mm.group(1)):
+        mm = re.search(r'(?:[상싱삼]\s*호|가\s*맹\s*점\s*(?:명|[:：])|사\s*업\s*장\s*명|주\s*차\s*장\s*명|매\s*장\s*명)\s*[:：;]?\s*(.+)', 줄)
+        if mm and re.search(r'[가-힣]{2,}', re.sub(r'번\s*호', '', mm.group(1))):
             info['가게'] = re.split(r'\s{2,}|대표|TEL|Tel|전화', mm.group(1))[0].strip(' :()'); break
     if not info['가게']:
         for 줄 in 줄들[:8]:
@@ -3264,7 +3348,7 @@ def _사진_정보(path, ocr, yr, m):
     low = 글.lower()
     if re.search(r'이\s*체|출\s*금|송\s*금', 글) and not re.search(r'카\s*드|승\s*인\s*번', 글):
         info['종류'] = '이체'          # 이체·출금 확인증: 받는 분 이름을 가게로
-        mm = re.search(r'(?:받\s*는\s*(?:분|사람)|입\s*금\s*(?:자|받는\s*분)|예\s*금\s*주|수\s*취\s*인|받는\s*분\s*통장\s*표시)\s*[:：]?\s*([가-힣()㈜A-Za-z0-9 ]{2,20})', 글)
+        mm = re.search(r'(?:받\s*는\s*(?:분|사람)|입\s*금\s*(?:자|받는\s*분)|예\s*금\s*주|수\s*취\s*인|받는\s*분\s*통장\s*표시|거\s*래\s*내\s*용)\s*[:：]?\s*([가-힣()㈜A-Za-z0-9 ]{2,20})', 글)
         if mm:
             info['가게'] = mm.group(1).strip()
     elif 'coupang' in low or '쿠팡' in 글 or '거래명세' in 글:
@@ -3280,6 +3364,98 @@ def _분차(a, b):
     return abs((int(a[:2]) * 60 + int(a[3:5])) - (int(b[:2]) * 60 + int(b[3:5])))
 
 
+_가게종류말 = r'볼링장|주유소|다이소|마트|편의점|식당|밥상|정식|국밥|카페|커피|박물관|미술관|과학관|정원|공원|주차장|시장|어묵|빨래방|문구|서점|약국|병원|체험|키즈|센터'
+
+
+def _가게이름_맞추기(사진):
+    """글자가 깨진 가게 이름을 고쳐요: ① 같은 사업자번호·전화번호인 다른 영수증의 깨끗한 이름 ② 볼링장처럼 자주 깨지는 말"""
+    def 번호들(글):
+        out = set()
+        for mm in re.finditer(r'(?<!\d)(\d{3})\s*[-~]\s*(\d{2})\s*[-~]\s*(\d{5})(?!\d)', 글):
+            out.add('B' + ''.join(mm.groups()))
+        for mm in re.finditer(r'(?<!\d)(0\d{1,2})\s*-\s*(\d{3,4})\s*-\s*(\d{4})(?!\d)', 글):
+            out.add('T' + ''.join(mm.groups()))
+        return out
+
+    def 깨끗(이름):
+        t = re.sub(r'\s|\(주\)|㈜', '', 이름 or '')
+        한 = len(re.findall(r'[가-힣]', t))
+        return 한 >= 3 and 한 / max(1, len(t)) >= 0.75 and not re.search(r'번호|주소|사업자|대표|구매자|상세|거래', t)
+    표 = {}
+    for s_ in 사진:
+        s_['_번호'] = 번호들(s_['글'])
+        if 깨끗(s_['가게']):
+            for b in s_['_번호']:
+                표.setdefault(b, []).append(s_['가게'])
+    for s_ in 사진:
+        if 깨끗(s_['가게']) and re.search(_가게종류말, s_['가게']):
+            continue
+        후보 = [n for b in s_['_번호'] for n in 표.get(b, []) if re.search(_가게종류말, n)]
+        if 후보:
+            s_['가게'] = max(set(후보), key=후보.count)
+            continue
+        앞글 = f"{s_['가게']} {s_['글'][:400]}"
+        if '볼링' not in s_['가게'] and re.search(r'퍼\s*[펙팩]|[펙팩]\s*트\s*[볼불놀블]|[볼불놀블]\s*[링엄]\s*[장상싱]', 앞글):
+            s_['가게'] = '볼링장'
+
+
+def _활동핵심(lbl):
+    """'외부활동-예술정원1999' → ['예술정원1999'], '스포츠활동-볼링장(협)' → ['볼링장'], '외부체험-시장투어(중곡제일시장)' → ['시장투어','중곡제일시장']"""
+    body = normalize_program_label(lbl).split('-', 1)[-1]
+    out = [re.sub(r'\s', '', re.sub(r'\(.*?\)', '', body))] + [re.sub(r'\s', '', x) for x in re.findall(r'\(([^)]*)\)', body)]
+    return [c for c in out if len(c) >= 3 and c not in ('협', '외부', '센터내부', '외부강사') and not re.search(r'자율|식사|위생|정리|귀가|하원|등원|맞춤|자유', c)]
+
+
+def _영수증_활동찾기(items, entries, yr, m, 점검):
+    """프로그램명이 비어 있는 영수증(사진·카드): 가게 이름·영수증 글자에 시간표 활동 이름(볼링장, 예술정원1999 …)이 있으면 그 활동으로.
+       날짜를 못 읽은 영수증은 그 활동이 있는 날로, 다른 날 활동을 미리 산 것(예매)은 기록지는 그대로 두고 지출만 그 활동으로"""
+    활동날 = {}
+    for e in entries:
+        활동날.setdefault(normalize_program_label(e['full']), set()).add(e['day'])
+    for it in items:
+        if it['빼기'] or it['프로그램'] or it.get('출처') == '지출엑셀':
+            continue
+        글 = re.sub(r'\s', '', f"{it['가게']} {str(it.get('글', ''))[:600]}")
+        if '볼링' in it['가게']:
+            글 += '볼링장'
+        맞음 = []
+        for lbl, days in 활동날.items():
+            for c in _활동핵심(lbl):
+                if c in 글:
+                    맞음.append((len(c), lbl, days)); break
+        if not 맞음:
+            continue
+        d = int(it['날짜'][8:10]) if (it['날짜'] and it['날짜'][5:7] == f'{m:02d}') else None
+        # 그날 있는 활동을 먼저, 없으면 영수증 날짜 뒤(2주 안) 가장 가까운 날 (예매), 날짜를 못 읽었으면 그 활동이 있는 날
+        def 거리(x):
+            ds = x[2]
+            if d is None:
+                return (0 if len(ds) == 1 else 1, -x[0])
+            if d in ds:
+                return (0, -x[0])
+            뒤 = [dd - d for dd in ds if 0 < dd - d <= 14]
+            return (1 + (min(뒤) if 뒤 else 99), -x[0])
+        맞음.sort(key=거리)
+        _, lbl, days = 맞음[0]
+        if d is None:
+            if len(days) == 1:
+                dd = next(iter(days))
+                it['날짜'] = f'{yr}-{m:02d}-{dd:02d}'
+                it['상태'] = re.sub(r'\s?·?\s?날짜를 못 읽었어요\)?', '', it['상태'] or '').strip(' ·(')
+                it['상태'] = (f"확인필요({it['상태']} · " if it['상태'] else '확인필요(') + f'날짜를 못 읽어서 시간표의 {lbl} 날({m}/{dd})로 넣었어요)'
+                it['기록지제외'] = True
+                it['프로그램'] = lbl
+            continue
+        if d in days:
+            it['프로그램'] = lbl
+        elif any(0 < dd - d <= 14 for dd in days):
+            it['프로그램'] = lbl
+            it['예매'] = True
+            it['기록지제외'] = True          # 미리 산 입장권·예약: 산 날 기록지는 그대로
+            dd = min(dd for dd in days if 0 < dd - d <= 14)
+            it['상태'] = it['상태'] or f'정상매칭({m}/{dd} {lbl} 미리 결제)'
+
+
 def 지출_모으기(files, m, yr, ocr, 점검):
     """영수증 사진이 기본이에요. 카드 이용내역이 있으면 날짜+시간으로 맞춰 금액을 확인하고, 사진 없는 출금(급여 등)은 넣지 않아요"""
     items = []
@@ -3289,6 +3465,7 @@ def 지출_모으기(files, m, yr, ocr, 점검):
     for p in files['카드내역']:
         카드 += 카드내역_읽기(p, m, yr, 점검)
     사진 = [_사진_정보(p, ocr.get(os.path.basename(p), ''), yr, m) for p in files['사진']]
+    _가게이름_맞추기(사진)
     for inf in 사진:
         inf['_쓴'] = False
     # 1) 지출 엑셀 줄에 사진 붙이기 (이미 사진 이름이 적혀 있으면 그대로)
@@ -3513,6 +3690,8 @@ def 기록지_만들기(vrows, is_j, yr, m, files, items, 점검):
                 hwp_month_items += parsed.get(m, [])
         except Exception as e:
             점검.append(('(지출)', None, f'한글 파일 {os.path.basename(hp)} 를 읽지 못했어요: {e}'))
+
+    _영수증_활동찾기(items, entries_after + entries_day, yr, m, 점검)
 
     # ---- 영수증 → 기록지 활동명
     excel_cands = []
@@ -4317,26 +4496,48 @@ def 확인서_채우기(items, children, active_hr_kids, m, 점검):
         if d:
             # ① 적힌 프로그램명 → 그날(온라인·예매는 뒤 2주 안)
             if 활동:
-                찾은 = 날찾기([d] + (뒤날[1:] if (온라인 or it['출처'] == '지출엑셀') else []), t, lambda l: 같은활동(l, 활동))
+                찾은 = 날찾기([d] + (뒤날[1:] if (온라인 or it['출처'] == '지출엑셀' or it.get('예매')) else []), t, lambda l: 같은활동(l, 활동))
             # ② 가게 이름 ↔ 활동 이름
             if not 찾은[0] and it['가게']:
                 찾은 = 날찾기([d] + (뒤날[1:] if 온라인 else []), t, lambda l: _같은말(it['가게'], l) > 0)
-            # ③ 온라인 구매: 산 물건 글자와 다음 요리·김장 활동
+            # ③ 온라인 구매(쿠팡 등): 기록지엔 넣지 않고, 영수증 날짜 이후의 핑거푸드(또는 예술활동)로.
+            #    참여자 = 영수증 날짜 이후 그 활동(핑거푸드/예술)이 기록지에 있는 아이 모두
             if not 찾은[0] and 온라인:
                 글 = str(it.get('글', ''))
+                예술말 = r'미술|그림|표현활동|예술|아트|공예|만들기|창의|그리기|꾸미기'
+                음식말 = r'핑거푸드'
+                n예 = len(re.findall(r'스크래치|도안|물감|색종이|크레파스|색연필|사인펜|스티커|점토|클레이|키트|도화지|캔버스|가위|반짝이|비즈|펠트|포스터|마스킹|테이프|스케치|디폼|공예|만들기|색칠|아크릴|글루', 글))
+                n음 = len(re.findall(r'쌀|과자|초콜릿|치즈|계란|달걀|밀가루|부침가루|우유|소스|통조림|햄|빵|설탕|버터|떡|파스타|옥수수|감자|고기|소시지|음료|주스|케첩|마요|식용유|올리브|간장|참기름|소금|후추|라면|국수|김밥|과일|딸기|바나나|요거트|시럽|휘핑|kg', 글))
+                if re.search(r'배추|김치|고춧가루|김장|무우|총각|젓갈|고무장갑', 글):
+                    종류말 = r'김장'
+                elif n예 > n음:
+                    종류말 = 예술말
+                else:
+                    종류말 = 음식말
+                뒤 = [dd for dd in range(d, 32) if by_day.get(dd)]
                 후보 = []
-                for dd in 뒤날[:11]:
+                for dd in 뒤:
                     for lbl in dict.fromkeys(s[2] for s in by_day.get(dd, [])):
-                        if not re.search(r'요리|나눔|핑거|쿠킹|베이킹|김장', lbl):
-                            continue
-                        sc = sum(1 for w in re.findall(r'[가-힣]{2,}', lbl.split('-')[-1]) if w in 글)
-                        if '김장' in lbl and re.search(r'배추|김치|양념|무우|총각', 글):
-                            sc += 3
-                        후보.append((-sc, dd, lbl))
+                        if re.search(종류말, lbl):
+                            sc = sum(1 for w in re.findall(r'[가-힣]{2,}', lbl.split('-')[-1]) if w in 글)
+                            후보.append((-sc, dd, lbl))
+                if not 후보 and 종류말 == 음식말:          # 핑거푸드가 없으면 요리 활동
+                    for dd in 뒤:
+                        for lbl in dict.fromkeys(s[2] for s in by_day.get(dd, [])):
+                            if re.search(r'요리|나눔|쿠킹|베이킹', lbl):
+                                후보.append((0, dd, lbl))
                 if 후보:
                     후보.sort()
-                    찾은 = (후보[0][1], 후보[0][2])
-                    it['상태'] = it['상태'] or f'확인필요(온라인 구매 → {m}/{후보[0][1]} {후보[0][2]} 재료로 넣었어요)'
+                    dd0, lbl0 = 후보[0][1], 후보[0][2]
+                    같은종류 = 종류말 if re.search(종류말, lbl0) else r'요리|나눔|쿠킹|베이킹'
+                    아이들 = sorted({s_[3] for dd in 뒤 for s_ in by_day.get(dd, []) if re.search(같은종류, s_[2])})
+                    it['확인서활동'] = lbl0
+                    if not it['참여자']:
+                        it['참여자'] = ', '.join(아이들)
+                    it['상태'] = it['상태'] or f'정상매칭(온라인 구매 → {m}/{dd0} {lbl0} · 참여자는 {m}/{d} 이후 {"예술" if 종류말 == 예술말 else ("김장" if 종류말 == "김장" else "핑거푸드")} 활동 아이 모두)'
+                    if not it.get('사진'):
+                        it['상태'] += ' · 사진 없음'
+                    continue
         if 찾은[0]:
             dd, 이름 = 찾은
             it['확인서활동'] = it['프로그램'] if (it['프로그램'] and it['출처'] == '지출엑셀' and not 온라인) else 이름
