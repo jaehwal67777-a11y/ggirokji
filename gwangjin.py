@@ -3406,6 +3406,18 @@ def _활동핵심(lbl):
     return [c for c in out if len(c) >= 3 and c not in ('협', '외부', '센터내부', '외부강사') and not re.search(r'자율|식사|위생|정리|귀가|하원|등원|맞춤|자유', c)]
 
 
+def _겹친길이(a, b):
+    """a 와 b 에 똑같이 이어서 들어 있는 가장 긴 글자 수"""
+    best = 0
+    for i in range(len(a)):
+        for j in range(i + best + 1, len(a) + 1):
+            if a[i:j] in b:
+                best = j - i
+            else:
+                break
+    return best
+
+
 def _영수증_활동찾기(items, entries, yr, m, 점검):
     """프로그램명이 비어 있는 영수증(사진·카드): 가게 이름·영수증 글자에 시간표 활동 이름(볼링장, 예술정원1999 …)이 있으면 그 활동으로.
        날짜를 못 읽은 영수증은 그 활동이 있는 날로, 다른 날 활동을 미리 산 것(예매)은 기록지는 그대로 두고 지출만 그 활동으로"""
@@ -3421,9 +3433,14 @@ def _영수증_활동찾기(items, entries, yr, m, 점검):
         맞음 = []
         for lbl, days in 활동날.items():
             for c in _활동핵심(lbl):
-                if c in 글:
-                    맞음.append((len(c), lbl, days)); break
+                n = len(c) if c in 글 else _겹친길이(c, 글)
+                if n >= max(4, (len(c) + 1) // 2):     # 이름이 통째로 없어도 4글자 이상 이어서 같으면 (예술정원1999 ↔ 포천예술정원1999)
+                    맞음.append((n, lbl, days)); break
+        예매글 = re.search(r'입장권|예매|티켓|NAVER|네이버|구매\s*영수증|예약', f"{it['가게']} {str(it.get('글', ''))[:600]}")
         if not 맞음:
+            if 예매글:
+                it['예매미정'] = True
+                it['기록지제외'] = True
             continue
         d = int(it['날짜'][8:10]) if (it['날짜'] and it['날짜'][5:7] == f'{m:02d}') else None
         # 그날 있는 활동을 먼저, 없으면 영수증 날짜 뒤(2주 안) 가장 가까운 날 (예매), 날짜를 못 읽었으면 그 활동이 있는 날
@@ -4556,6 +4573,11 @@ def 확인서_채우기(items, children, active_hr_kids, m, 점검):
         if 온라인:
             it['확인서활동'] = 활동 or it['가게']
             it['상태'] = it['상태'] or '확인필요(온라인 구매 — 어느 활동 재료인지 적어 주세요)'
+            continue
+        if it.get('예매미정'):
+            # 미리 산 입장권·예약은 결제 시각의 센터 활동으로 넣지 않아요
+            it['확인서활동'] = 활동 or it['가게']
+            it['상태'] = '확인필요(어느 나들이 입장권인지 적어 주세요)'
             continue
         segs = by_day.get(d, []) if d else []
         def at(tt):
